@@ -4,18 +4,43 @@
 -- Loaded before the UI builds (05 runs before 10), so every widget comes up on
 -- the saved value instead of being flipped afterwards. Load/Reset at runtime
 -- therefore apply on the next inject by design.
-RR.config = { path = "RobRush.cfg.json", slot = nil, lastError = nil }
+RR.config = { path = "RobRush.cfg.json", slot = nil, lastError = nil, name = "" }
 
 local HS = game:GetService("HttpService")
+local ENV = (typeof(getgenv) == "function" and getgenv()) or _G
 local hasFS = (typeof(writefile) == "function") and (typeof(readfile) == "function")
 local canList = typeof(isfile) == "function"
+local canDelete = typeof(delfile) == "function"
+
+-- some executors only expose the file api on getgenv(), not as a global read.
+-- pick whichever side actually answers.
+if not hasFS then
+    hasFS = (typeof(ENV.writefile) == "function") and (typeof(ENV.readfile) == "function")
+end
+if not canList then canList = typeof(ENV.isfile) == "function" end
+if not canDelete then canDelete = typeof(ENV.delfile) == "function" end
+
+local wfile = typeof(writefile) == "function" and writefile or ENV.writefile
+local rfile = typeof(readfile) == "function" and readfile or ENV.readfile
+local ifile = typeof(isfile) == "function" and isfile or ENV.isfile
+local dfile = typeof(delfile) == "function" and delfile or ENV.delfile
+local lfiles = typeof(listfiles) == "function" and listfiles or ENV.listfiles
+
+RR.config.hasFS = hasFS
+
+local function cleanSlot(slot)
+    if type(slot) ~= "string" then return nil end
+    local name = slot:gsub("[^%w_%-]", "")
+    if name == "" then return nil end
+    return name:sub(1, 32)
+end
 
 local function pathFor(slot)
-    if slot and slot ~= "" then
-        return "RobRush.cfg." .. slot:gsub("[^%w_%-]", "") .. ".json"
-    end
+    local name = cleanSlot(slot)
+    if name then return "RobRush.cfg." .. name .. ".json" end
     return RR.config.path
 end
+RR.config.cleanSlot = cleanSlot
 
 -- Never touch .EnumType: on a real EnumItem it is the Enum object itself, which
 -- has no .Name and cannot be concatenated. tostring(item) is the one stable
@@ -109,8 +134,9 @@ function RR.config.save(slot, silent)
         return false
     end
     local file = pathFor(slot)
-    local wrote, err = pcall(writefile, file, json)
+    local wrote, err = pcall(wfile, file, json)
     if not wrote then RR.config.lastError = tostring(err) end
+    if wrote then RR.config.slot = cleanSlot(slot) end
     if not silent then
         RR.notify(wrote and ("saved " .. file) or ("save failed: " .. tostring(err)),
             wrote and "ok" or "error")
@@ -126,11 +152,17 @@ function RR.config.load(slot, silent)
     end
     local file = pathFor(slot)
     if canList then
-        local present = pcall(isfile, file)
-        if not present then return false end
+        local present = pcall(ifile, file)
+        if not present then
+            if not silent then RR.notify("no config at " .. file, "warn") end
+            return false
+        end
     end
-    local ok, raw = pcall(readfile, file)
-    if not ok or type(raw) ~= "string" or #raw == 0 then return false end
+    local ok, raw = pcall(rfile, file)
+    if not ok or type(raw) ~= "string" or #raw == 0 then
+        if not silent then RR.notify("could not read " .. file, "error") end
+        return false
+    end
     local decodedOk, data = pcall(function() return HS:JSONDecode(raw) end)
     if not decodedOk or type(data) ~= "table" then
         RR.config.lastError = tostring(data)
@@ -139,8 +171,19 @@ function RR.config.load(slot, silent)
     end
     apply(RR.cfg, data)
     RR.config.loaded = true
+    RR.config.slot = cleanSlot(slot)
     if not silent then RR.notify("loaded " .. file .. " - applies on next inject", "ok") end
     return true
+end
+
+function RR.config.delete(slot)
+    if not (hasFS and canDelete) then return false end
+    local name = cleanSlot(slot)
+    if not name then return false end
+    local file = pathFor(name)
+    local ok = pcall(dfile, file)
+    if ok then RR.notify("deleted " .. file, "ok") end
+    return ok
 end
 
 function RR.config.reset()
@@ -151,23 +194,37 @@ function RR.config.reset()
     return true
 end
 
+-- one line the Settings page shows so a save/load is never silent.
+function RR.config.status()
+    local parts = {}
+    parts[#parts + 1] = hasFS and ("file api ok") or ("NO file api - cannot save")
+    if RR.config.name and RR.config.name ~= "" then
+        parts[#parts + 1] = "slot: " .. RR.config.name
+    end
+    local list = RR.config.slots()
+    parts[#parts + 1] = #list > 0 and (#list .. " saved: " .. table.concat(list, ", ")) or "no saved configs"
+    return table.concat(parts, "  |  ")
+end
+
 function RR.config.hasFile(slot)
     if not hasFS then return false end
     local file = pathFor((type(slot) == "string" and slot) or nil)
     if canList then
-        local ok, exists = pcall(isfile, file)
+        local ok, exists = pcall(ifile, file)
         return ok and exists == true
     end
-    return pcall(readfile, file)
+    return pcall(rfile, file)
 end
 
+RR.config.supported = function() return hasFS, canList, canDelete end
+
 function RR.config.slots()
-    if not hasFS or typeof(listfiles) ~= "function" then return {} end
-    local ok, files = pcall(listfiles)
+    if not hasFS or typeof(lfiles) ~= "function" then return {} end
+    local ok, files = pcall(lfiles)
     if not ok or type(files) ~= "table" then return {} end
     local out = {}
     for _, f in ipairs(files) do
-        local slot = tostring(f):match("RobRush%.cfg%.(%w+)%.json$")
+        local slot = tostring(f):match("RobRush%.cfg%.([%w_%-]+)%.json$")
         if slot then out[#out + 1] = slot end
     end
     return out

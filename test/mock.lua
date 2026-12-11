@@ -191,6 +191,7 @@ do
     local function newInstance(class, name)
         local props = { Name = name or class, ClassName = class }
         local children = {}
+        local attrs = {}
         local obj = {}
         local methods = {}
         local mt = {}
@@ -210,8 +211,8 @@ do
         methods.FindFirstChildWhichIsA = function() return nil end
         methods.FindFirstChildOfClass = function() return nil end
         methods.WaitForChild = function(_, n) return children[n] end
-        methods.GetAttribute = function() return nil end
-        methods.SetAttribute = noop
+        methods.GetAttribute = function(_, n) return attrs[n] end
+        methods.SetAttribute = function(_, n, v) attrs[n] = v end
         methods.GetAttributes = function() return {} end
         methods.GetAttributeChangedSignal = function() return newSignal() end
         methods.GetPropertyChangedSignal = function() return newSignal() end
@@ -402,6 +403,7 @@ do
 
     local uis = newInstance("UserInputService", "UserInputService")
     uis.IsKeyDown = function() return false end
+    uis.GetFocusedTextBox = function() return nil end
     uis.InputBegan = newSignal()
     uis.InputChanged = newSignal()
     uis.InputEnded = newSignal()
@@ -581,6 +583,7 @@ do
     readfile = function(path) assert(vfs[path], "missing file " .. tostring(path)) return vfs[path] end
     isfile = function(path) return vfs[path] ~= nil end
     listfiles = function() local out = {} for k in pairs(vfs) do out[#out + 1] = k end return out end
+    delfile = function(path) if not vfs[path] then error("no file " .. tostring(path)) end vfs[path] = nil return true end
     TeleportService = teleport
     VirtualInputManager = vim
     local queued = nil
@@ -607,18 +610,40 @@ do
         gunfeel._data = (w and w.rr) or gunfeel._data
     end
     local weaponCfg = {
-        rc556_m1 = { name = "RC 5.56 Mk1", rpm = 660, rr = { cd = 60 / 660, mag = 30, recoil = { off = { 138, -1390 } } } },
-        pistol = { name = "Pistol", rpm = 400, rr = { cd = 60 / 400, mag = 12, recoil = { off = { 1, 2 } } } },
+        rc556_m1 = {
+            name = "RC 5.56 Mk1", rpm = 660, mag = 30, reloadTime = 2.467,
+            rr = { cd = 60 / 660, mag = 30, recoil = { off = { 138, -1390 } } },
+        },
+        pistol = {
+            name = "Pistol", rpm = 400, mag = 12, reloadTime = 2.467,
+            rr = { cd = 60 / 400, mag = 12, recoil = { off = { 1, 2 } } },
+        },
+        harris500 = {
+            name = "Harris 500", rpm = 300, mag = 6, reloadTime = 2.467,
+            shells = { preTime = 0.917, castTime = 0.917, postTime = 0.417 },
+            rr = { cd = 60 / 300, mag = 6, recoil = { off = { 3, 4 } } },
+        },
     }
-    local modules = { GunFeel = gunfeel, Config = weaponCfg }
+    local hud = {}
+    hud.set = function(key, value) hud.last = { key = key, value = value } end
+    local modules = { GunFeel = gunfeel, Config = weaponCfg, Hud = hud }
+    local reloadCalls = 0
+    local touch = { Reload = { Fire = function() reloadCalls = reloadCalls + 1 end } }
+    __reloadCalls = function() return reloadCalls end
+    __hud = hud
     local rsChildren = {}
     local weaponsFolder = newInstance("Folder", "RobRushWeapons")
     rsChildren.RobRushWeapons = weaponsFolder
+    rsChildren.LS_TouchInput = newInstance("ModuleScript", "LS_TouchInput")
     rs.FindFirstChild = function(_, n) return rsChildren[n] end
     rs.WaitForChild = function(_, n) return rsChildren[n] end
     weaponsFolder.FindFirstChild = function(_, n) return modules[n] end
     weaponsFolder.WaitForChild = function(_, n) return modules[n] end
-    require = function(node) return node end
+    require = function(node)
+        if node == touch then return touch end
+        if node == rsChildren.LS_TouchInput then return touch end
+        return node
+    end
     __gunfeel = gunfeel
     __weaponCfg = weaponCfg
 
@@ -684,6 +709,7 @@ do
     local MAKERS = {
         "CreateToggle", "CreateSlider", "CreateDropdown", "CreateKeybind",
         "CreateButton", "CreateConsole", "CreateText", "CreateSection",
+        "CreateInput",
     }
 
     local function makeContainer(label)

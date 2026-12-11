@@ -86,6 +86,18 @@ UI.Slider(aimPage, "Fire interval", 0.01, 0.5, RR.cfg.gun.fireRate, 3, "s", func
 end)
 UI.Label(aimPage, "Fire interval is the cooldown the client checks per shot. "
     .. "0.03 = ~33 shots/sec. Only the client gate is removed - the server still owns hit validation.")
+UI.Toggle(aimPage, "Quick reload", RR.cfg.gun.quickReload, function(v)
+    RR.cfg.gun.quickReload = v
+    if not RR.gun.apply() then RR.notify("gun modules not loaded yet", "warn") end
+end)
+UI.Toggle(aimPage, "Auto reload", RR.cfg.gun.autoReload, function(v)
+    RR.cfg.gun.autoReload = v
+    if v then
+        if not RR.gun.ensureAutoReload() then RR.notify("waiting for the Combat remote", "warn") end
+    end
+end)
+UI.Label(aimPage, "Quick reload zeroes reloadTime (magazine guns) and the three "
+    .. "shell stages. Auto reload taps R one round early, so the empty path never runs.")
 
 -- ============================================================================
 -- VISUALS PAGE
@@ -300,22 +312,85 @@ end, COL_RED)
 UI.Label(setPage, "ROB RUSH cheat v" .. RR.version .. " - built for the current live place.")
 
 UI.Section(setPage, "config (survives rejoin)")
+
+local slotName = RR.cfg.misc.configName or ""
+if slotName == "" then slotName = RR.config.slots()[1] or "" end
+
+local slotInput = UI.Input(setPage, "config name", slotName, "farm / pvp / main", function(v)
+    slotName = tostring(v or "")
+    RR.cfg.misc.configName = slotName -- lands in RR.cfg so it survives a rejoin too
+end)
+
+local slotDrop = UI.Dropdown(setPage, "saved slots", RR.config.slots(), function(v)
+    slotName = tostring(v or "")
+    RR.cfg.misc.configName = slotName
+    if slotInput and slotInput.Set then pcall(function() slotInput:Set(slotName, true) end) end
+end, slotName ~= "" and slotName or nil)
+
+local function currentSlot()
+    if slotInput and slotInput.value and slotInput.value ~= "" then
+        slotName = tostring(slotInput.value)
+    end
+    return RR.config.cleanSlot and RR.config.cleanSlot(slotName) or nil
+end
+
+local function syncSlots()
+    local list = RR.config.slots()
+    if slotDrop and slotDrop.Refresh then pcall(function() slotDrop:Refresh(list) end) end
+    return list
+end
+RR.refreshSlots = syncSlots
+
 UI.Button(setPage, "Save config", function()
-    RR.config.save()
+    local slot = currentSlot()
+    if not slot then
+        RR.notify("type a config name first (letters, numbers, _ -)", "warn")
+        return
+    end
+    RR.config.name = slot
+    RR.cfg.misc.configName = slot
+    if RR.config.save(slot) then
+        RR.config.save(nil, true) -- mirror to the auto-load file so rejoin keeps it
+        syncSlots()
+        if slotDrop and slotDrop.Set then pcall(function() slotDrop:Set(slot, true) end) end
+    end
 end)
-UI.Button(setPage, "Load saved config", function()
-    RR.config.load(nil)
+
+UI.Button(setPage, "Load config", function()
+    local slot = currentSlot()
+    if not slot then
+        RR.notify("pick or type a slot name first", "warn")
+        return
+    end
+    if not RR.config.load(slot) then
+        if not RR.config.hasFile(slot) then RR.notify("no config named '" .. slot .. "'", "warn") end
+        return
+    end
+    RR.config.name = slot
+    RR.cfg.misc.configName = slot
+    -- widgets were built from the old RR.cfg. only a fresh inject puts the
+    -- loaded values on screen, so re-run the hub.
+    RR.reload("loaded " .. slot)
 end)
+
+UI.Button(setPage, "Delete slot", function()
+    local slot = currentSlot()
+    if not slot then return end
+    if RR.config.delete(slot) then
+        local list = syncSlots()
+        slotName = list[1] or ""
+        if slotInput and slotInput.Set then pcall(function() slotInput:Set(slotName, true) end) end
+        if slotDrop and slotDrop.Set then pcall(function() slotDrop:Set(slotName, true) end) end
+    end
+end, COL_RED)
+
 UI.Button(setPage, "Reset to defaults", function()
     RR.config.reset()
 end)
-for _, slot in ipairs(RR.config.slots()) do
-    UI.Button(setPage, "Load slot: " .. slot, function()
-        RR.config.load(slot)
-    end)
-end
-UI.Label(setPage, "file: " .. RR.config.path .. " (auto-loaded every inject). "
-    .. (RR.config.slots()[1] and "slot files found too." or "no slot files."))
+
+UI.Label(setPage, (RR.config.hasFS and ("saves to " .. RR.config.path .. " next to the executor")
+    or "executor has NO file api - config cannot be saved"))
+UI.Label(setPage, RR.config.status and RR.config.status() or "")
 
 UI.Section(setPage, "auto re-execute (survives teleport)")
 UI.Toggle(setPage, "Re-execute after teleport", RR.cfg.misc.reExec, function(v)

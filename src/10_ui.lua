@@ -243,15 +243,21 @@ end
 -- runs headless with its default config.
 -- ============================================================================
 function UI.Section(page, title)
+    local el
     if page and page.CreateSection then
-        pcall(function() page:CreateSection({ name = title }) end)
+        local ok, made = pcall(function() page:CreateSection({ name = title }) end)
+        if ok then el = made end
     end
+    return el or dummyHandle()
 end
 
 function UI.Label(page, text)
+    local el
     if page and page.CreateText then
-        pcall(function() page:CreateText({ text = tostring(text) }) end)
+        local ok, made = pcall(function() page:CreateText({ text = tostring(text) }) end)
+        if ok then el = made end
     end
+    return el or dummyHandle()
 end
 
 function UI.Toggle(page, name, default, callback)
@@ -304,6 +310,36 @@ end
 
 function UI.Cycler(page, name, options, default, callback)
     return UI.Dropdown(page, name, options, callback, default)
+end
+
+-- gen2 spells this CreateInput; CreateText is a read-only label so it cannot be
+-- used here. Element exposes :Set(value).
+function UI.Input(page, name, default, placeholder, callback)
+    local el
+    if page and page.CreateInput then
+        local ok, made = pcall(function()
+            return page:CreateInput({
+                name = name,
+                value = tostring(default or ""),
+                placeholder = placeholder,
+                callback = function(v)
+                    if callback then pcall(callback, tostring(v or "")) end
+                end,
+            })
+        end)
+        if ok then el = made end
+    end
+    el = el or dummyHandle()
+    if type(el) ~= "table" or el.Set == nil then
+        local stub = el
+        el = setmetatable({}, {
+            __index = function(_, k)
+                if k == "Set" then return function() end end
+                return stub[k]
+            end,
+        })
+    end
+    return el
 end
 
 function UI.Keybind(page, name, default, callback, opts)

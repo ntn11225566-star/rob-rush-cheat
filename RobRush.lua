@@ -121,6 +121,8 @@ RR.cfg = {
         noSpread = false,
         rapid = false,
         fireRate = 0.03,
+        quickReload = false,
+        autoReload = false,
     },
     misc = {
         autoLoot = false,
@@ -132,6 +134,7 @@ RR.cfg = {
         menuKey = Enum.KeyCode.Insert,
         panicKey = Enum.KeyCode.End,
         reExec = true,
+        configName = "",
         hubUrl = "https://raw.githubusercontent.com/ntn11225566-star/rob-rush-cheat/main/RobRush.lua",
     },
 }
@@ -270,18 +273,43 @@ RR.isACLocked = isACLocked
 -- Loaded before the UI builds (05 runs before 10), so every widget comes up on
 -- the saved value instead of being flipped afterwards. Load/Reset at runtime
 -- therefore apply on the next inject by design.
-RR.config = { path = "RobRush.cfg.json", slot = nil, lastError = nil }
+RR.config = { path = "RobRush.cfg.json", slot = nil, lastError = nil, name = "" }
 
 local HS = game:GetService("HttpService")
+local ENV = (typeof(getgenv) == "function" and getgenv()) or _G
 local hasFS = (typeof(writefile) == "function") and (typeof(readfile) == "function")
 local canList = typeof(isfile) == "function"
+local canDelete = typeof(delfile) == "function"
+
+-- some executors only expose the file api on getgenv(), not as a global read.
+-- pick whichever side actually answers.
+if not hasFS then
+    hasFS = (typeof(ENV.writefile) == "function") and (typeof(ENV.readfile) == "function")
+end
+if not canList then canList = typeof(ENV.isfile) == "function" end
+if not canDelete then canDelete = typeof(ENV.delfile) == "function" end
+
+local wfile = typeof(writefile) == "function" and writefile or ENV.writefile
+local rfile = typeof(readfile) == "function" and readfile or ENV.readfile
+local ifile = typeof(isfile) == "function" and isfile or ENV.isfile
+local dfile = typeof(delfile) == "function" and delfile or ENV.delfile
+local lfiles = typeof(listfiles) == "function" and listfiles or ENV.listfiles
+
+RR.config.hasFS = hasFS
+
+local function cleanSlot(slot)
+    if type(slot) ~= "string" then return nil end
+    local name = slot:gsub("[^%w_%-]", "")
+    if name == "" then return nil end
+    return name:sub(1, 32)
+end
 
 local function pathFor(slot)
-    if slot and slot ~= "" then
-        return "RobRush.cfg." .. slot:gsub("[^%w_%-]", "") .. ".json"
-    end
+    local name = cleanSlot(slot)
+    if name then return "RobRush.cfg." .. name .. ".json" end
     return RR.config.path
 end
+RR.config.cleanSlot = cleanSlot
 
 -- Never touch .EnumType: on a real EnumItem it is the Enum object itself, which
 -- has no .Name and cannot be concatenated. tostring(item) is the one stable
@@ -375,8 +403,9 @@ function RR.config.save(slot, silent)
         return false
     end
     local file = pathFor(slot)
-    local wrote, err = pcall(writefile, file, json)
+    local wrote, err = pcall(wfile, file, json)
     if not wrote then RR.config.lastError = tostring(err) end
+    if wrote then RR.config.slot = cleanSlot(slot) end
     if not silent then
         RR.notify(wrote and ("saved " .. file) or ("save failed: " .. tostring(err)),
             wrote and "ok" or "error")
@@ -392,11 +421,17 @@ function RR.config.load(slot, silent)
     end
     local file = pathFor(slot)
     if canList then
-        local present = pcall(isfile, file)
-        if not present then return false end
+        local present = pcall(ifile, file)
+        if not present then
+            if not silent then RR.notify("no config at " .. file, "warn") end
+            return false
+        end
     end
-    local ok, raw = pcall(readfile, file)
-    if not ok or type(raw) ~= "string" or #raw == 0 then return false end
+    local ok, raw = pcall(rfile, file)
+    if not ok or type(raw) ~= "string" or #raw == 0 then
+        if not silent then RR.notify("could not read " .. file, "error") end
+        return false
+    end
     local decodedOk, data = pcall(function() return HS:JSONDecode(raw) end)
     if not decodedOk or type(data) ~= "table" then
         RR.config.lastError = tostring(data)
@@ -405,8 +440,19 @@ function RR.config.load(slot, silent)
     end
     apply(RR.cfg, data)
     RR.config.loaded = true
+    RR.config.slot = cleanSlot(slot)
     if not silent then RR.notify("loaded " .. file .. " - applies on next inject", "ok") end
     return true
+end
+
+function RR.config.delete(slot)
+    if not (hasFS and canDelete) then return false end
+    local name = cleanSlot(slot)
+    if not name then return false end
+    local file = pathFor(name)
+    local ok = pcall(dfile, file)
+    if ok then RR.notify("deleted " .. file, "ok") end
+    return ok
 end
 
 function RR.config.reset()
@@ -417,23 +463,37 @@ function RR.config.reset()
     return true
 end
 
+-- one line the Settings page shows so a save/load is never silent.
+function RR.config.status()
+    local parts = {}
+    parts[#parts + 1] = hasFS and ("file api ok") or ("NO file api - cannot save")
+    if RR.config.name and RR.config.name ~= "" then
+        parts[#parts + 1] = "slot: " .. RR.config.name
+    end
+    local list = RR.config.slots()
+    parts[#parts + 1] = #list > 0 and (#list .. " saved: " .. table.concat(list, ", ")) or "no saved configs"
+    return table.concat(parts, "  |  ")
+end
+
 function RR.config.hasFile(slot)
     if not hasFS then return false end
     local file = pathFor((type(slot) == "string" and slot) or nil)
     if canList then
-        local ok, exists = pcall(isfile, file)
+        local ok, exists = pcall(ifile, file)
         return ok and exists == true
     end
-    return pcall(readfile, file)
+    return pcall(rfile, file)
 end
 
+RR.config.supported = function() return hasFS, canList, canDelete end
+
 function RR.config.slots()
-    if not hasFS or typeof(listfiles) ~= "function" then return {} end
-    local ok, files = pcall(listfiles)
+    if not hasFS or typeof(lfiles) ~= "function" then return {} end
+    local ok, files = pcall(lfiles)
     if not ok or type(files) ~= "table" then return {} end
     local out = {}
     for _, f in ipairs(files) do
-        local slot = tostring(f):match("RobRush%.cfg%.(%w+)%.json$")
+        local slot = tostring(f):match("RobRush%.cfg%.([%w_%-]+)%.json$")
         if slot then out[#out + 1] = slot end
     end
     return out
@@ -686,15 +746,21 @@ end
 -- runs headless with its default config.
 -- ============================================================================
 function UI.Section(page, title)
+    local el
     if page and page.CreateSection then
-        pcall(function() page:CreateSection({ name = title }) end)
+        local ok, made = pcall(function() page:CreateSection({ name = title }) end)
+        if ok then el = made end
     end
+    return el or dummyHandle()
 end
 
 function UI.Label(page, text)
+    local el
     if page and page.CreateText then
-        pcall(function() page:CreateText({ text = tostring(text) }) end)
+        local ok, made = pcall(function() page:CreateText({ text = tostring(text) }) end)
+        if ok then el = made end
     end
+    return el or dummyHandle()
 end
 
 function UI.Toggle(page, name, default, callback)
@@ -747,6 +813,36 @@ end
 
 function UI.Cycler(page, name, options, default, callback)
     return UI.Dropdown(page, name, options, callback, default)
+end
+
+-- gen2 spells this CreateInput; CreateText is a read-only label so it cannot be
+-- used here. Element exposes :Set(value).
+function UI.Input(page, name, default, placeholder, callback)
+    local el
+    if page and page.CreateInput then
+        local ok, made = pcall(function()
+            return page:CreateInput({
+                name = name,
+                value = tostring(default or ""),
+                placeholder = placeholder,
+                callback = function(v)
+                    if callback then pcall(callback, tostring(v or "")) end
+                end,
+            })
+        end)
+        if ok then el = made end
+    end
+    el = el or dummyHandle()
+    if type(el) ~= "table" or el.Set == nil then
+        local stub = el
+        el = setmetatable({}, {
+            __index = function(_, k)
+                if k == "Set" then return function() end end
+                return stub[k]
+            end,
+        })
+    end
+    return el
 end
 
 function UI.Keybind(page, name, default, callback, opts)
@@ -1043,6 +1139,24 @@ function RR.persist.setEnabled(state)
     return RR.persist.apply()
 end
 
+-- Rebuild the hub in place: drop the old instance, fetch ourselves again. The
+-- widgets read RR.cfg when they are created, so this is the only way a loaded
+-- config shows up without the player rejoining.
+function RR.reload(reason)
+    RR.notify(reason or "reloading", "ok")
+    task.defer(function()
+        local url = RR.cfg.misc.hubUrl
+        if RR_Destroy then pcall(RR_Destroy) end
+        local ok, err = pcall(function()
+            local chunk = game:HttpGet(url)
+            local fn = loadstring(chunk)
+            if not fn then error("could not compile hub") end
+            fn()
+        end)
+        if not ok then warn("[RobRush] reload failed: " .. tostring(err)) end
+    end)
+end
+
 -- Arm at inject. queue_on_teleport is per-executor: some persist it for every
 -- teleport, some fire it once, so the Rejoin/teleport paths re-arm too.
 if RR.cfg.misc.reExec then
@@ -1050,16 +1164,27 @@ if RR.cfg.misc.reExec then
 end
 -- ==== 18_gun.lua ==============================================================
 -- ============================================================================
--- GUN — no recoil / no spread / rapid fire
+-- GUN — no recoil / no spread / rapid fire / quick reload / auto reload
 -- ============================================================================
--- All three live in client modules under ReplicatedStorage/RobRushWeapons:
+-- Everything here lives in client modules under ReplicatedStorage/RobRushWeapons:
 --   GunFeel : camera kick, viewmodel kick, spread accumulator (purely visual)
---   Config  : per-weapon table, read live on every shot (rr.cd = the cadence gate)
--- require() returns the same cached table the running CombatClient already holds,
--- so overwriting a field here is what the next shot sees.
-RR.gun = { ok = false, cfg = nil, gunfeel = nil, orig = nil, recoilOrig = {}, cdOrig = {} }
+--   Config  : per-weapon table read live on every shot. rr.cd is the cadence
+--             gate, reloadTime is the only delay in the reload path, and the
+--             shotgun shell stages are shells.preTime/castTime/postTime.
+--   Hud     : Hud.set("ammoFrac", ammo/mag) every frame — the cheapest way to
+--             read the magazine without touching CombatClient's locals.
+-- require() hands back the same cached table the running CombatClient holds, so
+-- overwriting a field here is what the next shot sees.
+RR.gun = {
+    ok = false, cfg = nil, gunfeel = nil, hud = nil, orig = nil,
+    recoilOrig = {}, cdOrig = {}, reloadOrig = {},
+    lastReload = 0, armed = false,
+}
 
 local RS = ReplicatedStorage
+local VIM = game:GetService("VirtualInputManager")
+
+local RELOAD_FAST = 0.05 -- not 0: Hud divides by reloadTime for the progress bar
 
 local function mod(name)
     local folder = RS:FindFirstChild("RobRushWeapons")
@@ -1095,6 +1220,104 @@ local function untame()
         for k, v in pairs(saved) do recoil[k] = v end
     end
     RR.gun.recoilOrig = {}
+end
+
+-- reload path is `playOver(anim, reloadTime); task.delay(reloadTime, refill)`
+-- for magazines, and three timed stages for shell-by-shell shotguns.
+local function quickReloadOn(config)
+    for id, w in pairs(config) do
+        if type(w) == "table" and type(w.reloadTime) == "number" then
+            local saved = RR.gun.reloadOrig[id]
+            if not saved then
+                saved = { t = w.reloadTime, shells = nil }
+                if type(w.shells) == "table" then
+                    saved.shells = {
+                        preTime = w.shells.preTime,
+                        castTime = w.shells.castTime,
+                        postTime = w.shells.postTime,
+                    }
+                end
+                RR.gun.reloadOrig[id] = saved
+            end
+            w.reloadTime = RELOAD_FAST
+            if type(w.shells) == "table" then
+                w.shells.preTime = 0
+                w.shells.castTime = RELOAD_FAST
+                w.shells.postTime = 0
+            end
+        end
+    end
+end
+
+local function quickReloadOff()
+    for id, saved in pairs(RR.gun.reloadOrig) do
+        local w = RR.gun.cfg and RR.gun.cfg[id]
+        if type(w) == "table" then
+            w.reloadTime = saved.t
+            if type(w.shells) == "table" and saved.shells then
+                w.shells.preTime = saved.shells.preTime
+                w.shells.castTime = saved.shells.castTime
+                w.shells.postTime = saved.shells.postTime
+            end
+        end
+    end
+    RR.gun.reloadOrig = {}
+end
+
+-- the game's own reload entry point. LS_TouchInput.Reload is what CombatClient
+-- listens to on mobile; on PC there is no event, so send the R key instead.
+local function pressReload()
+    local fired = false
+    pcall(function()
+        local node = RS:FindFirstChild("LS_TouchInput")
+        if not node then return end
+        local ev = require(node).Reload
+        if ev and ev.Fire then ev:Fire() fired = true end
+    end)
+    if fired then return true end
+    if UIS:GetFocusedTextBox() then return false end
+    pcall(function()
+        VIM:SendKeyEvent(true, Enum.KeyCode.R, false, game)
+        task.wait(0.05)
+        VIM:SendKeyEvent(false, Enum.KeyCode.R, false, game)
+    end)
+    return true
+end
+
+-- CombatClient pushes ammoFrac (ammo/mag) every frame. wrapping Hud.set is the
+-- only way to see the magazine without reimplementing its locals, and it is one
+-- branch per frame. the tap happens at one round left, never at zero, so the
+-- empty-magazine path (dry click + 0.2s delay) never runs.
+function RR.gun.ensureAutoReload()
+    if RR.gun.armed then return true end
+    local hud = RR.gun.hud or mod("Hud")
+    if not hud or type(hud.set) ~= "function" then return false end
+    RR.gun.hud = hud
+    RR.gun.armed = true
+
+    local function magOf()
+        local config = RR.gun.cfg
+        if not config then return nil end
+        local slot = LP:GetAttribute("RRWeaponSlot")
+        local id = LP:GetAttribute("RREq_weapon_" .. tostring(slot or 0))
+        local w = id and config[id]
+        return (type(w) == "table" and type(w.mag) == "number") and w.mag or nil
+    end
+
+    local original = hud.set
+    hud.set = function(key, value, ...)
+        if key == "ammoFrac" and RR.alive and RR.cfg.gun.autoReload
+            and type(value) == "number" then
+            local mag = magOf()
+            if mag and mag > 1 and value > 0 and value <= (1 / mag) + 0.0005
+                and os.clock() - RR.gun.lastReload > 0.5 then
+                RR.gun.lastReload = os.clock()
+                task.spawn(pressReload)
+            end
+        end
+        return original(key, value, ...)
+    end
+    return true
 end
 
 function RR.gun.apply()
@@ -1143,8 +1366,8 @@ function RR.gun.apply()
         untame()
     end
 
-    -- ---- fire rate: rr.cd is the only gate the client checks ------------------
     if config then
+        -- ---- fire rate: rr.cd is the only gate the client checks --------------
         for id, w in pairs(config) do
             if type(w) == "table" and type(w.rr) == "table" and type(w.rr.cd) == "number" then
                 if cfg.rapid then
@@ -1157,6 +1380,13 @@ function RR.gun.apply()
                     RR.gun.cdOrig[id] = nil
                 end
             end
+        end
+
+        -- ---- quick reload: shrink the reload timers --------------------------
+        if cfg.quickReload then
+            quickReloadOn(config)
+        else
+            quickReloadOff()
         end
     end
 
@@ -1172,6 +1402,7 @@ task.spawn(function()
         if RR.gun.apply() then break end
         task.wait(0.5)
     end
+    if RR.alive and RR.cfg.gun.autoReload then RR.gun.ensureAutoReload() end
 end)
 
 -- ==== 20_esp.lua ==============================================================
@@ -3030,6 +3261,18 @@ UI.Slider(aimPage, "Fire interval", 0.01, 0.5, RR.cfg.gun.fireRate, 3, "s", func
 end)
 UI.Label(aimPage, "Fire interval is the cooldown the client checks per shot. "
     .. "0.03 = ~33 shots/sec. Only the client gate is removed - the server still owns hit validation.")
+UI.Toggle(aimPage, "Quick reload", RR.cfg.gun.quickReload, function(v)
+    RR.cfg.gun.quickReload = v
+    if not RR.gun.apply() then RR.notify("gun modules not loaded yet", "warn") end
+end)
+UI.Toggle(aimPage, "Auto reload", RR.cfg.gun.autoReload, function(v)
+    RR.cfg.gun.autoReload = v
+    if v then
+        if not RR.gun.ensureAutoReload() then RR.notify("waiting for the Combat remote", "warn") end
+    end
+end)
+UI.Label(aimPage, "Quick reload zeroes reloadTime (magazine guns) and the three "
+    .. "shell stages. Auto reload taps R one round early, so the empty path never runs.")
 
 -- ============================================================================
 -- VISUALS PAGE
@@ -3244,22 +3487,85 @@ end, COL_RED)
 UI.Label(setPage, "ROB RUSH cheat v" .. RR.version .. " - built for the current live place.")
 
 UI.Section(setPage, "config (survives rejoin)")
+
+local slotName = RR.cfg.misc.configName or ""
+if slotName == "" then slotName = RR.config.slots()[1] or "" end
+
+local slotInput = UI.Input(setPage, "config name", slotName, "farm / pvp / main", function(v)
+    slotName = tostring(v or "")
+    RR.cfg.misc.configName = slotName -- lands in RR.cfg so it survives a rejoin too
+end)
+
+local slotDrop = UI.Dropdown(setPage, "saved slots", RR.config.slots(), function(v)
+    slotName = tostring(v or "")
+    RR.cfg.misc.configName = slotName
+    if slotInput and slotInput.Set then pcall(function() slotInput:Set(slotName, true) end) end
+end, slotName ~= "" and slotName or nil)
+
+local function currentSlot()
+    if slotInput and slotInput.value and slotInput.value ~= "" then
+        slotName = tostring(slotInput.value)
+    end
+    return RR.config.cleanSlot and RR.config.cleanSlot(slotName) or nil
+end
+
+local function syncSlots()
+    local list = RR.config.slots()
+    if slotDrop and slotDrop.Refresh then pcall(function() slotDrop:Refresh(list) end) end
+    return list
+end
+RR.refreshSlots = syncSlots
+
 UI.Button(setPage, "Save config", function()
-    RR.config.save()
+    local slot = currentSlot()
+    if not slot then
+        RR.notify("type a config name first (letters, numbers, _ -)", "warn")
+        return
+    end
+    RR.config.name = slot
+    RR.cfg.misc.configName = slot
+    if RR.config.save(slot) then
+        RR.config.save(nil, true) -- mirror to the auto-load file so rejoin keeps it
+        syncSlots()
+        if slotDrop and slotDrop.Set then pcall(function() slotDrop:Set(slot, true) end) end
+    end
 end)
-UI.Button(setPage, "Load saved config", function()
-    RR.config.load(nil)
+
+UI.Button(setPage, "Load config", function()
+    local slot = currentSlot()
+    if not slot then
+        RR.notify("pick or type a slot name first", "warn")
+        return
+    end
+    if not RR.config.load(slot) then
+        if not RR.config.hasFile(slot) then RR.notify("no config named '" .. slot .. "'", "warn") end
+        return
+    end
+    RR.config.name = slot
+    RR.cfg.misc.configName = slot
+    -- widgets were built from the old RR.cfg. only a fresh inject puts the
+    -- loaded values on screen, so re-run the hub.
+    RR.reload("loaded " .. slot)
 end)
+
+UI.Button(setPage, "Delete slot", function()
+    local slot = currentSlot()
+    if not slot then return end
+    if RR.config.delete(slot) then
+        local list = syncSlots()
+        slotName = list[1] or ""
+        if slotInput and slotInput.Set then pcall(function() slotInput:Set(slotName, true) end) end
+        if slotDrop and slotDrop.Set then pcall(function() slotDrop:Set(slotName, true) end) end
+    end
+end, COL_RED)
+
 UI.Button(setPage, "Reset to defaults", function()
     RR.config.reset()
 end)
-for _, slot in ipairs(RR.config.slots()) do
-    UI.Button(setPage, "Load slot: " .. slot, function()
-        RR.config.load(slot)
-    end)
-end
-UI.Label(setPage, "file: " .. RR.config.path .. " (auto-loaded every inject). "
-    .. (RR.config.slots()[1] and "slot files found too." or "no slot files."))
+
+UI.Label(setPage, (RR.config.hasFS and ("saves to " .. RR.config.path .. " next to the executor")
+    or "executor has NO file api - config cannot be saved"))
+UI.Label(setPage, RR.config.status and RR.config.status() or "")
 
 UI.Section(setPage, "auto re-execute (survives teleport)")
 UI.Toggle(setPage, "Re-execute after teleport", RR.cfg.misc.reExec, function(v)

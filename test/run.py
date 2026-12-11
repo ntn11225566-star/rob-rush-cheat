@@ -186,7 +186,10 @@ RR.config.load("farm", true)
 print('slot load -> rate=' .. tostring(RR.cfg.esp.rate))
 if RR.cfg.esp.rate ~= 55 then error('slot load failed') end
 
-print('config delete -> ' .. tostring(delfile and pcall(delfile, "RobRush.cfg.farm.json")))
+print('config delete -> ' .. tostring(RR.config.delete("farm")))
+if RR.config.hasFile("farm") then error('delete left the slot behind') end
+if #RR.config.slots() ~= 0 then error('slots still lists a deleted file') end
+print('slots after delete -> ' .. tostring(#RR.config.slots()))
 
 -- persist: loader must carry the live config and the hub url
 local q = __queued()
@@ -233,6 +236,36 @@ if math.abs(wcfg.rc556_m1.rpm - 2000) > 0.5 then error('rpm not synced to fire i
 -- new weapon equipped later must also come up without recoil
 gf.setWeapon({ rr = { recoil = { off = { 1, 2, 3, 4 }, bullet = 0.5 } } })
 if #gf.data().recoil.off ~= 2 then error('setWeapon hook did not tame the new weapon') end
+
+-- quick reload: magazine timer + the three shotgun shell stages
+RR.cfg.gun.quickReload = true
+RR.gun.apply()
+print('quick reload -> t=' .. tostring(wcfg.rc556_m1.reloadTime)
+    .. ' cast=' .. tostring(wcfg.harris500.shells.castTime))
+if wcfg.rc556_m1.reloadTime >= 0.5 then error('magazine reloadTime not shortened') end
+if wcfg.harris500.shells.castTime >= 0.5 then error('shell cast stage not shortened') end
+RR.cfg.gun.quickReload = false
+RR.gun.apply()
+if wcfg.rc556_m1.reloadTime ~= 2.467 then error('reloadTime not restored') end
+if wcfg.harris500.shells.castTime ~= 0.917 then error('shell cast stage not restored') end
+
+-- auto reload: tap reload on the last round, never after the mag is empty
+RR.cfg.gun.autoReload = true
+if not RR.gun.ensureAutoReload() then error('auto reload never armed') end
+LP:SetAttribute("RRWeaponSlot", 0)
+LP:SetAttribute("RREq_weapon_0", "rc556_m1")
+local hudEl = __hud
+hudEl.set("ammoFrac", 10 / 30)
+__drainQueue(20)
+if __reloadCalls() ~= 0 then error('auto reload fired with rounds still in the mag') end
+hudEl.set("ammoFrac", 1 / 30)
+__drainQueue(20)
+print('auto reload -> fires=' .. tostring(__reloadCalls()))
+if __reloadCalls() ~= 1 then error('auto reload did not tap reload on the last round') end
+hudEl.set("ammoFrac", 1 / 30)
+__drainQueue(20)
+if __reloadCalls() ~= 1 then error('auto reload spammed inside the cooldown') end
+RR.cfg.gun.autoReload = false
 
 RR.cfg.gun.rapid = false
 RR.cfg.gun.noRecoil = false

@@ -1,14 +1,25 @@
 -- ============================================================================
--- GUN — no recoil / no spread / rapid fire
+-- GUN — no recoil / no spread / rapid fire / quick reload / auto reload
 -- ============================================================================
--- All three live in client modules under ReplicatedStorage/RobRushWeapons:
+-- Everything here lives in client modules under ReplicatedStorage/RobRushWeapons:
 --   GunFeel : camera kick, viewmodel kick, spread accumulator (purely visual)
---   Config  : per-weapon table, read live on every shot (rr.cd = the cadence gate)
--- require() returns the same cached table the running CombatClient already holds,
--- so overwriting a field here is what the next shot sees.
-RR.gun = { ok = false, cfg = nil, gunfeel = nil, orig = nil, recoilOrig = {}, cdOrig = {} }
+--   Config  : per-weapon table read live on every shot. rr.cd is the cadence
+--             gate, reloadTime is the only delay in the reload path, and the
+--             shotgun shell stages are shells.preTime/castTime/postTime.
+--   Hud     : Hud.set("ammoFrac", ammo/mag) every frame — the cheapest way to
+--             read the magazine without touching CombatClient's locals.
+-- require() hands back the same cached table the running CombatClient holds, so
+-- overwriting a field here is what the next shot sees.
+RR.gun = {
+    ok = false, cfg = nil, gunfeel = nil, hud = nil, orig = nil,
+    recoilOrig = {}, cdOrig = {}, reloadOrig = {},
+    lastReload = 0, armed = false,
+}
 
 local RS = ReplicatedStorage
+local VIM = game:GetService("VirtualInputManager")
+
+local RELOAD_FAST = 0.05 -- not 0: Hud divides by reloadTime for the progress bar
 
 local function mod(name)
     local folder = RS:FindFirstChild("RobRushWeapons")
@@ -44,6 +55,104 @@ local function untame()
         for k, v in pairs(saved) do recoil[k] = v end
     end
     RR.gun.recoilOrig = {}
+end
+
+-- reload path is `playOver(anim, reloadTime); task.delay(reloadTime, refill)`
+-- for magazines, and three timed stages for shell-by-shell shotguns.
+local function quickReloadOn(config)
+    for id, w in pairs(config) do
+        if type(w) == "table" and type(w.reloadTime) == "number" then
+            local saved = RR.gun.reloadOrig[id]
+            if not saved then
+                saved = { t = w.reloadTime, shells = nil }
+                if type(w.shells) == "table" then
+                    saved.shells = {
+                        preTime = w.shells.preTime,
+                        castTime = w.shells.castTime,
+                        postTime = w.shells.postTime,
+                    }
+                end
+                RR.gun.reloadOrig[id] = saved
+            end
+            w.reloadTime = RELOAD_FAST
+            if type(w.shells) == "table" then
+                w.shells.preTime = 0
+                w.shells.castTime = RELOAD_FAST
+                w.shells.postTime = 0
+            end
+        end
+    end
+end
+
+local function quickReloadOff()
+    for id, saved in pairs(RR.gun.reloadOrig) do
+        local w = RR.gun.cfg and RR.gun.cfg[id]
+        if type(w) == "table" then
+            w.reloadTime = saved.t
+            if type(w.shells) == "table" and saved.shells then
+                w.shells.preTime = saved.shells.preTime
+                w.shells.castTime = saved.shells.castTime
+                w.shells.postTime = saved.shells.postTime
+            end
+        end
+    end
+    RR.gun.reloadOrig = {}
+end
+
+-- the game's own reload entry point. LS_TouchInput.Reload is what CombatClient
+-- listens to on mobile; on PC there is no event, so send the R key instead.
+local function pressReload()
+    local fired = false
+    pcall(function()
+        local node = RS:FindFirstChild("LS_TouchInput")
+        if not node then return end
+        local ev = require(node).Reload
+        if ev and ev.Fire then ev:Fire() fired = true end
+    end)
+    if fired then return true end
+    if UIS:GetFocusedTextBox() then return false end
+    pcall(function()
+        VIM:SendKeyEvent(true, Enum.KeyCode.R, false, game)
+        task.wait(0.05)
+        VIM:SendKeyEvent(false, Enum.KeyCode.R, false, game)
+    end)
+    return true
+end
+
+-- CombatClient pushes ammoFrac (ammo/mag) every frame. wrapping Hud.set is the
+-- only way to see the magazine without reimplementing its locals, and it is one
+-- branch per frame. the tap happens at one round left, never at zero, so the
+-- empty-magazine path (dry click + 0.2s delay) never runs.
+function RR.gun.ensureAutoReload()
+    if RR.gun.armed then return true end
+    local hud = RR.gun.hud or mod("Hud")
+    if not hud or type(hud.set) ~= "function" then return false end
+    RR.gun.hud = hud
+    RR.gun.armed = true
+
+    local function magOf()
+        local config = RR.gun.cfg
+        if not config then return nil end
+        local slot = LP:GetAttribute("RRWeaponSlot")
+        local id = LP:GetAttribute("RREq_weapon_" .. tostring(slot or 0))
+        local w = id and config[id]
+        return (type(w) == "table" and type(w.mag) == "number") and w.mag or nil
+    end
+
+    local original = hud.set
+    hud.set = function(key, value, ...)
+        if key == "ammoFrac" and RR.alive and RR.cfg.gun.autoReload
+            and type(value) == "number" then
+            local mag = magOf()
+            if mag and mag > 1 and value > 0 and value <= (1 / mag) + 0.0005
+                and os.clock() - RR.gun.lastReload > 0.5 then
+                RR.gun.lastReload = os.clock()
+                task.spawn(pressReload)
+            end
+        end
+        return original(key, value, ...)
+    end
+    return true
 end
 
 function RR.gun.apply()
@@ -92,8 +201,8 @@ function RR.gun.apply()
         untame()
     end
 
-    -- ---- fire rate: rr.cd is the only gate the client checks ------------------
     if config then
+        -- ---- fire rate: rr.cd is the only gate the client checks --------------
         for id, w in pairs(config) do
             if type(w) == "table" and type(w.rr) == "table" and type(w.rr.cd) == "number" then
                 if cfg.rapid then
@@ -106,6 +215,13 @@ function RR.gun.apply()
                     RR.gun.cdOrig[id] = nil
                 end
             end
+        end
+
+        -- ---- quick reload: shrink the reload timers --------------------------
+        if cfg.quickReload then
+            quickReloadOn(config)
+        else
+            quickReloadOff()
         end
     end
 
@@ -121,4 +237,5 @@ task.spawn(function()
         if RR.gun.apply() then break end
         task.wait(0.5)
     end
+    if RR.alive and RR.cfg.gun.autoReload then RR.gun.ensureAutoReload() end
 end)

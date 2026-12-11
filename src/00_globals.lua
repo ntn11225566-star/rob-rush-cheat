@@ -113,6 +113,8 @@ RR.cfg = {
         noSpread = false,
         rapid = false,
         fireRate = 0.03,
+        quickReload = false,
+        autoReload = false,
     },
     misc = {
         autoLoot = false,
@@ -124,6 +126,7 @@ RR.cfg = {
         menuKey = Enum.KeyCode.Insert,
         panicKey = Enum.KeyCode.End,
         reExec = true,
+        configName = "",
         hubUrl = "https://raw.githubusercontent.com/ntn11225566-star/rob-rush-cheat/main/RobRush.lua",
     },
 }

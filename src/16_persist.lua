@@ -53,6 +53,24 @@ function RR.persist.setEnabled(state)
     return RR.persist.apply()
 end
 
+-- Rebuild the hub in place: drop the old instance, fetch ourselves again. The
+-- widgets read RR.cfg when they are created, so this is the only way a loaded
+-- config shows up without the player rejoining.
+function RR.reload(reason)
+    RR.notify(reason or "reloading", "ok")
+    task.defer(function()
+        local url = RR.cfg.misc.hubUrl
+        if RR_Destroy then pcall(RR_Destroy) end
+        local ok, err = pcall(function()
+            local chunk = game:HttpGet(url)
+            local fn = loadstring(chunk)
+            if not fn then error("could not compile hub") end
+            fn()
+        end)
+        if not ok then warn("[RobRush] reload failed: " .. tostring(err)) end
+    end)
+end
+
 -- Arm at inject. queue_on_teleport is per-executor: some persist it for every
 -- teleport, some fire it once, so the Rejoin/teleport paths re-arm too.
 if RR.cfg.misc.reExec then
