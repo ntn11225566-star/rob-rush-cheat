@@ -86,6 +86,9 @@ RR.cfg = {
         crosshair = true,
         fullbright = false,
         visCheck = true,
+        rate = 30,
+        maxDist = 1200,
+        adaptive = true,
         fov = 70,
         clock = -1,
     },
@@ -224,6 +227,18 @@ local function w2s(pos)
     return { x = v.X, y = v.Y, z = v.Z, onScreen = onScreen }
 end
 RR.w2s = w2s
+
+-- allocation-free w2s. the esp pass calls this thousands of times a second and
+-- every call used to build a fresh table - that alone was feeding the gc.
+local function w2sInto(out, pos)
+    local cam = workspace.CurrentCamera
+    if not cam then return false end
+    local v, onScreen = cam:WorldToViewportPoint(pos)
+    if v.Z <= 0 then return false end
+    out.x, out.y, out.z, out.onScreen = v.X, v.Y, v.Z, onScreen
+    return true
+end
+RR.w2sInto = w2sInto
 
 local function getRoleName(plr)
     local role = plr:GetAttribute("RRRole")
@@ -608,7 +623,11 @@ function RR.getRemote(name, timeout)
 end
 
 -- interceptors ---------------------------------------------------------------
+-- kept as an ordered list for display, but dispatch goes through a per-remote
+-- map. the old hook scanned the whole array for every FireServer in the game,
+-- and allocated an args table before it even knew if it cared.
 RR.interceptors = {}
+local hookMap = {}
 
 function RR.addInterceptor(remote, fn, label)
     RR.interceptors[#RR.interceptors + 1] = {
@@ -616,15 +635,19 @@ function RR.addInterceptor(remote, fn, label)
         fn = fn,
         label = label or tostring(remote),
     }
+    local list = hookMap[remote]
+    if not list then
+        list = {}
+        hookMap[remote] = list
+    end
+    list[#list + 1] = fn
 end
 
-local function runInterceptors(remote, args)
-    for _, entry in ipairs(RR.interceptors) do
-        if entry.remote == remote then
-            local ok, newArgs = pcall(entry.fn, args)
-            if ok and type(newArgs) == "table" then
-                args = newArgs
-            end
+local function runInterceptors(list, args)
+    for i = 1, #list do
+        local ok, newArgs = pcall(list[i], args)
+        if ok and type(newArgs) == "table" then
+            args = newArgs
         end
     end
     return args
@@ -632,6 +655,7 @@ end
 
 -- namecall hook --------------------------------------------------------------
 RR.hookState = { installed = false, original = nil, busy = false }
+local hookBusy = false
 
 function RR.installHook()
     if RR.hookState.installed then return true end
@@ -643,24 +667,20 @@ function RR.installHook()
         RR.hookState.original = original
         setreadonly(mt, false)
         mt.__namecall = newcclosure(function(self, ...)
-            local method = getnamecallmethod()
-            if method == "FireServer" and not RR.hookState.busy and #RR.interceptors > 0 then
-                local n = select("#", ...)
-                if n > 0 then
-                    local args = { ... }
-                    local target = nil
-                    for _, entry in ipairs(RR.interceptors) do
-                        if entry.remote == self then target = true break end
-                    end
-                    if target then
-                        RR.hookState.busy = true
-                        local newArgs = runInterceptors(self, args)
-                        RR.hookState.busy = false
-                        if newArgs ~= args then
-                            return original(self, table.unpack(newArgs, 1, n))
-                        end
-                    end
-                end
+            -- hot path: anything that is not a hooked FireServer leaves without
+            -- touching the varargs, so ordinary method calls stay cheap
+            if hookBusy then return original(self, ...) end
+            if getnamecallmethod() ~= "FireServer" then return original(self, ...) end
+            local list = hookMap[self]
+            if not list then return original(self, ...) end
+
+            local args = { ... }
+            local n = select("#", ...)
+            hookBusy = true
+            local newArgs = runInterceptors(list, args)
+            hookBusy = false
+            if newArgs ~= args then
+                return original(self, table.unpack(newArgs, 1, n))
             end
             return original(self, ...)
         end)
@@ -686,9 +706,9 @@ function RR.fire(remote, ...)
     if not remote then return end
     local args = { ... }
     local n = select("#", ...)
-    RR.hookState.busy = true
+    hookBusy = true
     local ok, err = pcall(function() remote:FireServer(table.unpack(args, 1, n)) end)
-    RR.hookState.busy = false
+    hookBusy = false
     if not ok then RR.notify("fire failed: " .. tostring(err), "error") end
 end
 
@@ -812,20 +832,74 @@ local function clearCache(cache)
     end
 end
 
--- prompt cache ---------------------------------------------------------------
-RR.promptCache = {}
-function RR.refreshPrompts()
-    local list = {}
-    pcall(function()
-        for _, d in ipairs(workspace:GetDescendants()) do
-            if d:IsA("ProximityPrompt") then
-                list[#list + 1] = d
+-- scratch tables - reused every pass instead of building a new one per call
+local boxScratch = {}
+local boneA, boneB = {}, {}
+
+-- prompt registry -------------------------------------------------------------
+-- workspace:GetDescendants() on a live map is a one-frame hitch of 100ms+ and
+-- used to run every two seconds. the scan now walks the tree in slices and
+-- DescendantAdded keeps the list current afterwards, so nothing ever blocks.
+local promptSet = {}
+local promptList = {}
+RR.promptCache = promptList
+
+local function promptAdd(p)
+    if promptSet[p] then return end
+    promptSet[p] = true
+    promptList[#promptList + 1] = p
+end
+
+local function promptPrune()
+    local write = 1
+    for read = 1, #promptList do
+        local p = promptList[read]
+        if p.Parent then
+            promptList[write] = p
+            write = write + 1
+        else
+            promptSet[p] = nil
+        end
+    end
+    for i = #promptList, write, -1 do promptList[i] = nil end
+end
+
+local promptScan
+local SCAN_SLICE = 300
+
+local function scanStep()
+    local scan = promptScan
+    if not scan then return end
+    local queue, budget = scan.queue, SCAN_SLICE
+    while budget > 0 and scan.head <= #queue do
+        local inst = queue[scan.head]
+        scan.head = scan.head + 1
+        budget = budget - 1
+        if inst:IsA("ProximityPrompt") then
+            promptAdd(inst)
+        else
+            local ok, kids = pcall(inst.GetChildren, inst)
+            if ok then
+                for i = 1, #kids do queue[#queue + 1] = kids[i] end
             end
         end
-    end)
-    RR.promptCache = list
-    return list
+    end
+    if scan.head > #queue then
+        promptScan = nil
+        promptPrune()
+    end
 end
+
+function RR.refreshPrompts()
+    promptScan = { queue = { workspace }, head = 1 }
+    return promptList
+end
+
+RR.track(workspace.DescendantAdded:Connect(function(d)
+    if d:IsA("ProximityPrompt") then
+        promptAdd(d)
+    end
+end))
 
 local function promptPos(p)
     local parent = p.Parent
@@ -847,14 +921,16 @@ pcall(function()
 end)
 rayParams.IgnoreWater = true
 
+local rayFilter = {}
+
 function RR.isVisible(part, origin)
     if not part then return false end
     local char = LP.Character
-    rayParams.FilterDescendantsInstances = char and { char } or {}
+    rayFilter[1] = char
+    rayParams.FilterDescendantsInstances = rayFilter
+    local from = origin or workspace.CurrentCamera.CFrame.Position
     local dest = part.Position
-    local ok, res = pcall(function()
-        return workspace:Raycast(origin or workspace.CurrentCamera.CFrame.Position, dest - (origin or workspace.CurrentCamera.CFrame.Position), rayParams)
-    end)
+    local ok, res = pcall(workspace.Raycast, workspace, from, dest - from, rayParams)
     if not ok then return false end
     if not res then return true end
     return res.Instance:IsDescendantOf(part.Parent)
@@ -897,6 +973,21 @@ local function refreshVisFilter()
     pcall(function() visFilter.FilterDescendantsInstances = list end)
 end
 
+local VIS_PARTS = { "Head", "UpperTorso", "Torso", "HumanoidRootPart" }
+
+-- the same four parts were looked up by name on every probe. characters only
+-- change on respawn, so resolve them once and keep them.
+local function visPartsOf(char, cache)
+    if cache.visChar == char and cache.visParts then return cache.visParts end
+    local list = {}
+    for i = 1, #VIS_PARTS do
+        local part = char:FindFirstChild(VIS_PARTS[i])
+        if part and part:IsA("BasePart") then list[#list + 1] = part end
+    end
+    cache.visChar, cache.visParts = char, list
+    return list
+end
+
 local function seenThroughWorld(char, cache)
     local now = os.clock()
     if not cache.visAt then
@@ -911,17 +1002,16 @@ local function seenThroughWorld(char, cache)
     local cam = workspace.CurrentCamera
     if not cam then return true end
     local camPos = cam.CFrame.Position
-    local ok, seen = pcall(function()
-        for _, name in ipairs({ "Head", "UpperTorso", "Torso", "HumanoidRootPart" }) do
-            local part = char:FindFirstChild(name)
-            if part and part:IsA("BasePart") then
-                local res = workspace:Raycast(camPos, part.Position - camPos, visFilter)
-                if not res then return true end
-            end
+    local parts = visPartsOf(char, cache)
+    local seen = false
+    for i = 1, #parts do
+        local pos = parts[i].Position
+        local ok, res = pcall(workspace.Raycast, workspace, camPos, pos - camPos, visFilter)
+        if not ok or not res then
+            seen = true
+            break
         end
-        return false
-    end)
-    if not ok then return true end
+    end
     cache.vis = seen
     return seen
 end
@@ -940,19 +1030,19 @@ end
 RR.drawBox = drawBox
 
 local function modelScreenBounds(model)
-    local ok, cf, size = pcall(function() return model:GetBoundingBox() end)
+    local ok, cf, size = pcall(model.GetBoundingBox, model)
     if not ok or not cf then return nil end
     local minX, minY, maxX, maxY
     for ix = -0.5, 0.5, 1 do
         for iy = -0.5, 0.5, 1 do
             for iz = -0.5, 0.5, 1 do
                 local world = cf * Vector3.new(size.X * ix, size.Y * iy, size.Z * iz)
-                local s = w2s(world)
-                if s and s.onScreen then
-                    minX = minX and math.min(minX, s.x) or s.x
-                    maxX = maxX and math.max(maxX, s.x) or s.x
-                    minY = minY and math.min(minY, s.y) or s.y
-                    maxY = maxY and math.max(maxY, s.y) or s.y
+                if w2sInto(boxScratch, world) and boxScratch.onScreen then
+                    local sx, sy = boxScratch.x, boxScratch.y
+                    minX = minX and math.min(minX, sx) or sx
+                    maxX = maxX and math.max(maxX, sx) or sx
+                    minY = minY and math.min(minY, sy) or sy
+                    maxY = maxY and math.max(maxY, sy) or sy
                 end
             end
         end
@@ -986,32 +1076,48 @@ local skelR6 = {
     { "Torso", "Right Leg" },
 }
 
-local function drawSkeleton(char, cache, color)
+local SKEL_KEYS = {}
+for i = 1, 16 do SKEL_KEYS[i] = "skel" .. i end
+
+-- 14 bone pairs meant 28 FindFirstChild calls per player per frame. the rig only
+-- changes when the character respawns, so resolve it once and cache the parts.
+local function bonesOf(char, cache)
+    if cache.boneChar == char and cache.bones then return cache.bones end
     local pairsToUse = char:FindFirstChild("UpperTorso") and skelPairs or skelR6
-    local index = 0
-    for _, pair in ipairs(pairsToUse) do
+    local list = {}
+    for i = 1, #pairsToUse do
+        local pair = pairsToUse[i]
         local a = char:FindFirstChild(pair[1])
         local b = char:FindFirstChild(pair[2])
         if a and b and a:IsA("BasePart") and b:IsA("BasePart") then
-            local sa = w2s(a.Position)
-            local sb = w2s(b.Position)
-            if sa and sb and sa.onScreen and sb.onScreen then
-                index = index + 1
-                local line = ensureLine(cache, "skel" .. index)
-                if line then
-                    line.Visible = true
-                    line.From = Vector2.new(sa.x, sa.y)
-                    line.To = Vector2.new(sb.x, sb.y)
-                    line.Color = color
-                    line.Thickness = 1
-                    line.Transparency = 0.35
-                end
+            list[#list + 1] = a
+            list[#list + 1] = b
+        end
+    end
+    cache.boneChar, cache.bones = char, list
+    return list
+end
+
+local function drawSkeleton(char, cache, color)
+    local bones = bonesOf(char, cache)
+    local index = 0
+    for i = 1, #bones, 2 do
+        local a, b = bones[i], bones[i + 1]
+        if w2sInto(boneA, a.Position) and boneA.onScreen
+            and w2sInto(boneB, b.Position) and boneB.onScreen then
+            index = index + 1
+            local line = ensureLine(cache, SKEL_KEYS[index])
+            if line then
+                line.Visible = true
+                line.From = Vector2.new(boneA.x, boneA.y)
+                line.To = Vector2.new(boneB.x, boneB.y)
+                line.Color = color
+                line.Thickness = 1
+                line.Transparency = 0.35
             end
         end
     end
-    for i = index + 1, 16 do
-        hide(cache["skel" .. i])
-    end
+    for i = index + 1, 16 do hide(cache[SKEL_KEYS[i]]) end
 end
 
 -- highlight helper ----------------------------------------------------------
@@ -1054,7 +1160,7 @@ local function hidePlayerCache(cache)
     hide(cache.healthBg)
     hide(cache.healthFill)
     hide(cache.tracer)
-    for i = 1, 16 do hide(cache["skel" .. i]) end
+    for i = 1, 16 do hide(cache[SKEL_KEYS[i]]) end
 end
 
 local cfgOnPlayers = function()
@@ -1062,25 +1168,39 @@ local cfgOnPlayers = function()
 end
 RR.cfgOnPlayers = cfgOnPlayers
 
-local function updatePlayerESP(plr)
+local function updatePlayerESP(plr, camPos, lite)
     if plr == LP then return end
     local cache = getCachePlayer(plr)
     local char, hum, hrp = getChar(plr)
-    if not cfgOnPlayers() or not char or not hum or hum.Health <= 0 then
+    if not RR.cfg.esp.players or not char or not hum or hum.Health <= 0 then
         hidePlayerCache(cache)
         if char then setHighlight(char, false) end
         return
     end
 
-    local boundsOk, minX, minY, maxX, maxY = pcall(function()
-        return modelScreenBounds(char)
-    end)
-    if not boundsOk or not minX then
+    local dist = 0
+    if hrp then
+        dist = (camPos - hrp.Position).Magnitude
+        if dist > (RR.cfg.esp.maxDist or 1200) then
+            hidePlayerCache(cache)
+            return
+        end
+    end
+
+    local minX, minY, maxX, maxY = modelScreenBounds(char)
+    if not minX then
         hidePlayerCache(cache)
         return
     end
 
-    local roleText, roleColor = getRoleName(plr)
+    local now = os.clock()
+    local roleText, roleColor = cache.roleText, cache.roleColor
+    if not cache.roleAt or now - cache.roleAt > 1 then
+        cache.roleAt = now
+        roleText, roleColor = getRoleName(plr)
+        cache.roleText, cache.roleColor = roleText, roleColor
+    end
+
     local color = VIS_HIDDEN
     local seen = true
     if RR.cfg.esp.visCheck then
@@ -1122,11 +1242,6 @@ local function updatePlayerESP(plr)
         hide(cache.healthFill)
     end
 
-    local dist = 0
-    if hrp then
-        dist = (workspace.CurrentCamera.CFrame.Position - hrp.Position).Magnitude
-    end
-
     if RR.cfg.esp.name then
         local text = ensureText(cache, "name")
         if text then
@@ -1157,16 +1272,23 @@ local function updatePlayerESP(plr)
     end
 
     if RR.cfg.esp.weapon then
-        local tool = char:FindFirstChildWhichIsA("Tool")
-        local weaponName = tool and tool.Name or nil
-        -- guns are hand-held models, tag them by name
-        if not weaponName then
-            for _, child in ipairs(char:GetChildren()) do
-                if child:IsA("Model") and child.Name:find("_M") then
-                    weaponName = child.Name
-                    break
+        local weaponName = cache.weaponName
+        if not cache.weaponAt or now - cache.weaponAt > 0.5 then
+            cache.weaponAt = now
+            local tool = char:FindFirstChildWhichIsA("Tool")
+            weaponName = tool and tool.Name or nil
+            -- guns are hand-held models, tag them by name
+            if not weaponName then
+                local kids = char:GetChildren()
+                for i = 1, #kids do
+                    local child = kids[i]
+                    if child:IsA("Model") and child.Name:find("_M") then
+                        weaponName = child.Name
+                        break
+                    end
                 end
             end
+            cache.weaponName = weaponName
         end
         if weaponName then
             local wp = ensureText(cache, "weapon")
@@ -1197,7 +1319,7 @@ local function updatePlayerESP(plr)
         hide(cache.dist)
     end
 
-    if RR.cfg.esp.tracer then
+    if RR.cfg.esp.tracer and not lite then
         local tracer = ensureLine(cache, "tracer")
         if tracer then
             local vp = workspace.CurrentCamera.ViewportSize
@@ -1212,19 +1334,19 @@ local function updatePlayerESP(plr)
         hide(cache.tracer)
     end
 
-    if RR.cfg.esp.skeleton then
-        local ok = pcall(function() drawSkeleton(char, cache, color) end)
-        if not ok then
-            for i = 1, 16 do hide(cache["skel" .. i]) end
-        end
+    if RR.cfg.esp.skeleton and not lite then
+        drawSkeleton(char, cache, color)
     else
-        for i = 1, 16 do hide(cache["skel" .. i]) end
+        for i = 1, 16 do hide(cache[SKEL_KEYS[i]]) end
     end
 
-    pcall(function()
+    if RR.cfg.esp.highlight then
         local fill = RR.cfg.esp.visCheck and color or (roleColor or ACCENT)
-        setHighlight(char, RR.cfg.esp.highlight, fill, color)
-    end)
+        setHighlight(char, true, fill, color)
+    elseif cache.hl then
+        setHighlight(char, false)
+    end
+    cache.hl = RR.cfg.esp.highlight
     cache.seen = seen
 end
 
@@ -1255,7 +1377,14 @@ local function carLabel(model)
     return name, "car"
 end
 
-local function updateCarESP()
+local carColors = {
+    heli = Color3.fromRGB(120, 255, 200),
+    car = Color3.fromRGB(120, 200, 255),
+}
+
+local carSeen = {}
+
+local function updateCarESP(camPos)
     if not RR.cfg.esp.cars then
         for _, cache in pairs(espCache.cars) do
             hide(cache.box)
@@ -1265,24 +1394,25 @@ local function updateCarESP()
     end
     local cars = workspace:FindFirstChild("Cars")
     if not cars then return end
-    local seen = {}
-    for _, model in ipairs(cars:GetChildren()) do
+    table.clear(carSeen)
+    local kids = cars:GetChildren()
+    for i = 1, #kids do
+        local model = kids[i]
+        local cache = espCache.cars[model]
         if model:IsA("Model") and model:FindFirstChild("Chassis") then
             local label, kind = carLabel(model)
             if label then
-                seen[model] = true
-                local cache = espCache.cars[model]
+                carSeen[model] = true
                 if not cache then
                     cache = {}
                     espCache.cars[model] = cache
                 end
                 local pivot = model:GetPivot().Position
-                local camPos = workspace.CurrentCamera.CFrame.Position
                 local dist = (camPos - pivot).Magnitude
                 if dist < 500 then
                     local minX, minY, maxX, maxY = modelScreenBounds(model)
                     if minX then
-                        local color = kind == "heli" and Color3.fromRGB(120, 255, 200) or Color3.fromRGB(120, 200, 255)
+                        local color = carColors[kind] or carColors.car
                         drawBox(cache, "box", minX, minY, maxX, maxY, color, 1)
                         local text = ensureText(cache, "text")
                         if text then
@@ -1299,20 +1429,22 @@ local function updateCarESP()
                             text.Size = 12
                             text.Position = Vector2.new((minX + maxX) / 2, minY - 14)
                         end
-                    else
+                    elseif cache then
                         hide(cache.box)
                         hide(cache.text)
                     end
-                else
+                elseif cache then
                     hide(cache.box)
                     hide(cache.text)
                 end
-                pcall(function() setHighlight(model, false) end)
             end
+        elseif cache then
+            hide(cache.box)
+            hide(cache.text)
         end
     end
     for model, cache in pairs(espCache.cars) do
-        if not seen[model] then
+        if not carSeen[model] then
             hide(cache.box)
             hide(cache.text)
         end
@@ -1335,86 +1467,100 @@ end
 local function lootPosition(inst)
     if inst:IsA("BasePart") then return inst.Position end
     if inst:IsA("Model") then
-        local ok, pivot = pcall(function() return inst:GetPivot().Position end)
-        if ok then return pivot end
+        local ok, pivot = pcall(inst.GetPivot, inst)
+        if ok and pivot then return pivot.Position end
     end
     return nil
 end
 
-local function updateLootESP()
+-- CollectionService:GetTagged builds a fresh array every call - at 30 passes a
+-- second with two tags that is a lot of garbage. one refresh per second is
+-- plenty for loot that does not move.
+local tagCache = { at = 0, safe = {}, node = {} }
+local function refreshTags(now)
+    if now - tagCache.at < 1 then return end
+    tagCache.at = now
+    tagCache.safe = CollectionService:GetTagged("RRSafe")
+    tagCache.node = CollectionService:GetTagged("RRLootNode")
+end
+
+local lootSeen = {}
+local lootScratch = {}
+
+local function updateLootESP(camPos)
     if not RR.cfg.esp.loot and not RR.cfg.esp.prompts then
         for _, cache in pairs(espCache.loot) do hide(cache.text) end
         for _, cache in pairs(espCache.prompts) do hide(cache.text) end
         return
     end
-    local camPos = workspace.CurrentCamera.CFrame.Position
     if RR.cfg.esp.loot then
-        local seen = {}
-        local function handle(inst)
-            if seen[inst] then return end
-            seen[inst] = true
-            local label = lootLabel(inst)
-            if not label then return end
-            local pos = lootPosition(inst)
-            if not pos then return end
-            local dist = (camPos - pos).Magnitude
-            if dist > 300 then return end
-            local s = w2s(pos)
-            if not s or not s.onScreen then
-                local cache = espCache.loot[inst]
-                if cache then hide(cache.text) end
-                return
-            end
-            local cache = espCache.loot[inst]
-            if not cache then
-                cache = {}
-                espCache.loot[inst] = cache
-            end
-            local text = ensureText(cache, "text")
-            if text then
-                text.Visible = true
-                text.Text = label .. "  " .. math.floor(dist) .. "m"
-                text.Color = Color3.fromRGB(255, 215, 90)
-                text.Size = 11
-                text.Position = Vector2.new(s.x, s.y)
+        refreshTags(os.clock())
+        table.clear(lootSeen)
+        local function handle(list)
+            for i = 1, #list do
+                local inst = list[i]
+                if not lootSeen[inst] and inst.Parent then
+                    lootSeen[inst] = true
+                    local label = lootLabel(inst)
+                    local pos = label and lootPosition(inst)
+                    if pos then
+                        local dist = (camPos - pos).Magnitude
+                        if dist <= 300 then
+                            local cache = espCache.loot[inst]
+                            if w2sInto(lootScratch, pos) and lootScratch.onScreen then
+                                if not cache then
+                                    cache = {}
+                                    espCache.loot[inst] = cache
+                                end
+                                local text = ensureText(cache, "text")
+                                if text then
+                                    text.Visible = true
+                                    text.Text = label .. "  " .. math.floor(dist) .. "m"
+                                    text.Color = Color3.fromRGB(255, 215, 90)
+                                    text.Size = 11
+                                    text.Position = Vector2.new(lootScratch.x, lootScratch.y)
+                                end
+                            elseif cache then
+                                hide(cache.text)
+                            end
+                        elseif cache then
+                            hide(cache.text)
+                        end
+                    end
+                end
             end
         end
-        for _, inst in ipairs(CollectionService:GetTagged("RRSafe")) do
-            pcall(handle, inst)
-        end
-        for _, inst in ipairs(CollectionService:GetTagged("RRLootNode")) do
-            pcall(handle, inst)
-        end
+        handle(tagCache.safe)
+        handle(tagCache.node)
     else
         for _, cache in pairs(espCache.loot) do hide(cache.text) end
     end
 
     if RR.cfg.esp.prompts then
         local shown = 0
-        for _, prompt in ipairs(RR.promptCache) do
+        local list = RR.promptCache
+        for i = 1, #list do
             if shown >= 30 then break end
+            local prompt = list[i]
             if prompt.Enabled and prompt.Parent then
                 local pos = promptPos(prompt)
                 if pos then
                     local dist = (camPos - pos).Magnitude
-                    if dist <= 150 then
-                        local s = w2s(pos)
-                        if s and s.onScreen then
-                            local cache = espCache.prompts[prompt]
-                            if not cache then
-                                cache = {}
-                                espCache.prompts[prompt] = cache
-                            end
-                            local text = ensureText(cache, "text")
-                            if text then
-                                text.Visible = true
-                                text.Text = "[" .. prompt.ActionText .. "] " .. prompt.ObjectText
-                                text.Color = Color3.fromRGB(120, 255, 190)
-                                text.Size = 10
-                                text.Position = Vector2.new(s.x, s.y - 12)
-                            end
-                            shown = shown + 1
+                    if dist <= 150 and w2sInto(lootScratch, pos) and lootScratch.onScreen then
+                        local cache = espCache.prompts[prompt]
+                        if not cache then
+                            cache = {}
+                            espCache.prompts[prompt] = cache
                         end
+                        local text = ensureText(cache, "text")
+                        if text then
+                            text.Visible = true
+                            text.Text = "[" .. prompt.ActionText .. "] " .. prompt.ObjectText
+                            text.Color = Color3.fromRGB(120, 255, 190)
+                            text.Size = 10
+                            text.Position = Vector2.new(lootScratch.x, lootScratch.y - 12)
+                        end
+                        shown = shown + 1
                     end
                 end
             end
@@ -1451,57 +1597,83 @@ local function updateOverlay()
         end
     end
     crossContainer.Visible = RR.cfg.esp.crosshair and true or false
-    local col = isACLocked() and COL_RED or Color3.new(1, 1, 1)
-    for _, part in ipairs(crossParts) do
-        part.BackgroundColor3 = col
-    end
 end
 
 -- main loop -----------------------------------------------------------------
-local accum = 0
-local fpsAccum = 0
-local fpsFrames = 0
-local wmAccum = 0
-local promptAccum = 0
+-- one pass, ticked at cfg.esp.rate instead of every rendered frame. the whole
+-- pass is timed; if it blows the frame budget the expensive layers (skeleton,
+-- tracers) drop out for a couple of seconds so the game stays responsive.
+local espAccum, fpsAccum, fpsFrames, wmAccum = 0, 0, 0, 0
+local liteUntil = 0
+local lastCross = nil
 
 pcall(RR.refreshPrompts)
 
+local function espPass(camPos, lite)
+    if promptScan then scanStep() end
+    updateOverlay()
+
+    local players = Players:GetPlayers()
+    for i = 1, #players do
+        local plr = players[i]
+        if plr ~= LP then
+            updatePlayerESP(plr, camPos, lite)
+        elseif espCache.players[plr] then
+            hidePlayerCache(espCache.players[plr])
+        end
+    end
+
+    updateCarESP(camPos)
+    updateLootESP(camPos)
+end
+
 RunService.RenderStepped:Connect(function(dt)
     if not RR.alive then return end
-    accum = accum + dt
     fpsAccum = fpsAccum + dt
     fpsFrames = fpsFrames + 1
     if fpsAccum >= 0.5 then
         RR.fps = math.floor(fpsFrames / fpsAccum + 0.5)
-        fpsAccum = 0
-        fpsFrames = 0
+        fpsAccum, fpsFrames = 0, 0
     end
-    if accum < 0.033 then return end
-    accum = 0
-    pcall(updateOverlay)
-    pcall(function()
-        for _, plr in ipairs(Players:GetPlayers()) do
-            if plr ~= LP then
-                updatePlayerESP(plr)
-            elseif espCache.players[plr] then
-                hidePlayerCache(espCache.players[plr])
-            end
-        end
-    end)
-    pcall(updateCarESP)
-    pcall(updateLootESP)
-    promptAccum = promptAccum + 0.033
-    if promptAccum >= 2 then
-        promptAccum = 0
-        if RR.cfg.esp.prompts then pcall(RR.refreshPrompts) end
-    end
-    wmAccum = wmAccum + 0.033
+
+    -- watermark
+    wmAccum = wmAccum + dt
     if wmAccum >= 0.25 then
         wmAccum = 0
-        local status = isACLocked() and "LOCKED" or "OK"
+        local locked = isACLocked()
+        local status = locked and "LOCKED" or "OK"
         wmLabel.Text = string.format("ROB RUSH | %d fps | AC: %s", RR.fps or 0, status)
-        wmLabel.TextColor3 = isACLocked() and COL_RED or COL_TEXT
+        wmLabel.TextColor3 = locked and COL_RED or COL_TEXT
         watermark.Visible = RR.cfg.misc.watermark
+        local col = locked and COL_RED or Color3.new(1, 1, 1)
+        if col ~= lastCross then
+            lastCross = col
+            for i = 1, #crossParts do
+                crossParts[i].BackgroundColor3 = col
+            end
+        end
+    end
+
+    local rate = RR.cfg.esp.rate or 30
+    if rate <= 0 then return end
+    espAccum = espAccum + dt
+    local step = 1 / rate
+    if espAccum < step then return end
+    espAccum = 0
+
+    local cam = workspace.CurrentCamera
+    if not cam then return end   -- keep last frames on screen, skip the pass
+
+    local lite = os.clock() < liteUntil
+    local started = os.clock()
+    local ok, err = pcall(espPass, cam.CFrame.Position, lite)
+    if not ok then
+        warn("[ROBRUSH] esp pass: " .. tostring(err))
+    end
+    if RR.cfg.esp.adaptive then
+        if os.clock() - started > 0.008 then
+            liteUntil = os.clock() + 2
+        end
     end
 end)
 
@@ -1551,17 +1723,30 @@ local function aliveLocal()
     return hum and hum.Health > 0
 end
 
+local targetScratch = {}
+local myRoleCache = { at = 0, value = nil }
+
 function RR.getTarget(fovPixels, needVisible)
     local cam = workspace.CurrentCamera
     if not cam then return nil end
     local vp = cam.ViewportSize
-    local center = Vector2.new(vp.X / 2, vp.Y / 2)
+    local cx, cy = vp.X / 2, vp.Y / 2
     local camPos = cam.CFrame.Position
-    local myRole = roleOf(LP)
+
+    local now = os.clock()
+    if now - myRoleCache.at > 1 then
+        myRoleCache.at = now
+        myRoleCache.value = roleOf(LP)
+    end
+    local myRole = myRoleCache.value
+
     local best, bestScore = nil, math.huge
     local maxDist = RR.cfg.aim.maxDist or 700
+    local fov = fovPixels or 200
+    local players = Players:GetPlayers()
 
-    for _, plr in ipairs(Players:GetPlayers()) do
+    for i = 1, #players do
+        local plr = players[i]
         if plr ~= LP then
             local char, hum, hrp = getChar(plr)
             if char and hum and hrp and hum.Health > 0 then
@@ -1572,26 +1757,24 @@ function RR.getTarget(fovPixels, needVisible)
                     local dist = (camPos - hrp.Position).Magnitude
                     if dist <= maxDist then
                         local part = aimPartOf(char)
-                        if part then
-                            local s = w2s(part.Position)
-                            if s then
-                                local score = (Vector2.new(s.x, s.y) - center).Magnitude
-                                if score <= (fovPixels or 200) and score < bestScore then
-                                    local visible = RR.isVisible(part, camPos)
-                                    if (not needVisible) or visible then
-                                        bestScore = score
-                                        best = {
-                                            plr = plr,
-                                            char = char,
-                                            hum = hum,
-                                            hrp = hrp,
-                                            part = part,
-                                            pos = part.Position,
-                                            screen = s,
-                                            dist = dist,
-                                            visible = visible,
-                                        }
-                                    end
+                        if part and w2sInto(targetScratch, part.Position) then
+                            local dx, dy = targetScratch.x - cx, targetScratch.y - cy
+                            local score = math.sqrt(dx * dx + dy * dy)
+                            if score <= fov and score < bestScore then
+                                local visible = RR.isVisible(part, camPos)
+                                if (not needVisible) or visible then
+                                    bestScore = score
+                                    best = {
+                                        plr = plr,
+                                        char = char,
+                                        hum = hum,
+                                        hrp = hrp,
+                                        part = part,
+                                        pos = part.Position,
+                                        screen = { x = targetScratch.x, y = targetScratch.y, onScreen = targetScratch.onScreen },
+                                        dist = dist,
+                                        visible = visible,
+                                    }
                                 end
                             end
                         end
@@ -1693,61 +1876,16 @@ end
 if RR.hasHook or true then
     RunService:BindToRenderStep("RRAimApply", Enum.RenderPriority.Camera.Value + 1, function(dt)
         if not RR.alive then return end
+        if not RR.aim.target or not RR.cfg.aim.camera then return end
         pcall(aimAt, dt)
     end)
 end
 
 -- per-frame targeting --------------------------------------------------------
+-- one render callback for targeting and the target marker. this used to be two
+-- separate RenderStepped connections, both scanning the player list every frame.
 local triggerAccum = 0
-local fireAccum = 0
 local lastShot = 0
-
-RunService.RenderStepped:Connect(function(dt)
-    if not RR.alive then return end
-    local cfg = RR.cfg.aim
-    RR.aim.target = nil
-    RR.aim.silentTarget = nil
-
-    local holding = cfg.enabled and aliveLocal() and UIS:IsKeyDown(cfg.key)
-    local wantSilent = cfg.silent or cfg.triggerbot
-
-    if cfg.enabled or wantSilent then
-        -- camera target sticks to crosshair fov, silent target uses its own radius
-        if cfg.enabled then
-            RR.aim.target = RR.getTarget(cfg.fov, cfg.visible)
-        end
-        if wantSilent then
-            local needVis = not cfg.wallbang
-            RR.aim.silentTarget = RR.getTarget(cfg.silentFov, needVis)
-        end
-    end
-
-    if cfg.enabled and holding and RR.aim.target then
-        local t = RR.aim.target
-        RR.aim.mode = "camera"
-        if cfg.autoFire and os.clock() - lastShot >= cfg.fireDelay then
-            lastShot = os.clock()
-            RR.pressMouse()
-        end
-    else
-        RR.aim.mode = "none"
-    end
-
-    -- triggerbot: only when not already auto-firing
-    if cfg.triggerbot and not cfg.autoFire then
-        triggerAccum = triggerAccum + dt
-        if triggerAccum >= 0.02 then
-            triggerAccum = 0
-            local t = RR.aim.silentTarget or RR.aim.target
-            if t and (t.visible or cfg.wallbang) and not isACLocked() then
-                if os.clock() - lastShot >= cfg.triggerDelay then
-                    lastShot = os.clock()
-                    RR.pressMouse()
-                end
-            end
-        end
-    end
-end)
 
 -- aim target marker (drawn through Drawing if present) -----------------------
 local marker = nil
@@ -1764,8 +1902,55 @@ if hasDraw then
     end)
 end
 
-RunService.RenderStepped:Connect(function()
+RunService.RenderStepped:Connect(function(dt)
     if not RR.alive then return end
+    local cfg = RR.cfg.aim
+    RR.aim.target = nil
+    RR.aim.silentTarget = nil
+
+    local wantCamera = cfg.enabled
+    local wantSilent = cfg.silent or cfg.triggerbot
+    if wantCamera or wantSilent then
+        local holding = wantCamera and aliveLocal() and UIS:IsKeyDown(cfg.key)
+
+        -- camera target sticks to crosshair fov, silent target uses its own radius
+        if wantCamera then
+            RR.aim.target = RR.getTarget(cfg.fov, cfg.visible)
+        end
+        if wantSilent then
+            local needVis = not cfg.wallbang
+            RR.aim.silentTarget = RR.getTarget(cfg.silentFov, needVis)
+        end
+
+        if wantCamera and holding and RR.aim.target then
+            RR.aim.mode = "camera"
+            if cfg.autoFire and os.clock() - lastShot >= cfg.fireDelay then
+                lastShot = os.clock()
+                RR.pressMouse()
+            end
+        else
+            RR.aim.mode = "none"
+        end
+
+        -- triggerbot: only when not already auto-firing
+        if cfg.triggerbot and not cfg.autoFire then
+            triggerAccum = triggerAccum + dt
+            if triggerAccum >= 0.02 then
+                triggerAccum = 0
+                local t = RR.aim.silentTarget or RR.aim.target
+                if t and (t.visible or cfg.wallbang) and not isACLocked() then
+                    if os.clock() - lastShot >= cfg.triggerDelay then
+                        lastShot = os.clock()
+                        RR.pressMouse()
+                    end
+                end
+            end
+        end
+    else
+        RR.aim.mode = "none"
+    end
+
+    -- marker
     if marker then
         local t = RR.aim.target or RR.aim.silentTarget
         if t and t.screen then
@@ -1803,23 +1988,57 @@ local function localHumanoid()
     return hum
 end
 
+local carCache = { at = 0, hum = nil, model = nil, chassis = nil }
+
 function RR.findMyCar()
     local hum = localHumanoid()
-    if not hum then return nil end
-    local folder = CarsFolder
-    if not folder then return nil end
-    for _, model in ipairs(folder:GetChildren()) do
-        if model:IsA("Model") then
-            local seat = model:FindFirstChild("DriverSeat", true)
-            if seat and seat:IsA("VehicleSeat") and seat.Occupant == hum then
-                local chassis = model:FindFirstChild("Chassis")
-                if chassis and chassis:IsA("BasePart") then
-                    return model, chassis
+    if not hum then
+        carCache.hum, carCache.model, carCache.chassis = nil, nil, nil
+        return nil
+    end
+
+    local now = os.clock()
+    if carCache.hum == hum and now - carCache.at < 0.25 then
+        return carCache.model, carCache.chassis
+    end
+
+    local model, chassis
+
+    -- humanoid.SeatPart is one property read. the old version walked every car
+    -- in the folder and ran a recursive FindFirstChild("DriverSeat") on each,
+    -- sixty times a second, whether or not you were even in a vehicle.
+    local seat = hum.SeatPart
+    if seat and seat:IsA("BasePart") then
+        local node = seat
+        for _ = 1, 6 do
+            node = node.Parent
+            if not node then break end
+            local c = node:FindFirstChild("Chassis")
+            if c and c:IsA("BasePart") then
+                model, chassis = node, c
+                break
+            end
+        end
+    end
+
+    if not model and CarsFolder then
+        for _, m in ipairs(CarsFolder:GetChildren()) do
+            if m:IsA("Model") then
+                local s = m:FindFirstChild("DriverSeat", true)
+                if s and s:IsA("VehicleSeat") and s.Occupant == hum then
+                    local c = m:FindFirstChild("Chassis")
+                    if c and c:IsA("BasePart") then
+                        model, chassis = m, c
+                        break
+                    end
                 end
             end
         end
     end
-    return nil
+
+    carCache.at, carCache.hum = now, hum
+    carCache.model, carCache.chassis = model, chassis
+    return model, chassis
 end
 
 -- ram damage interceptor ------------------------------------------------------
@@ -1853,11 +2072,26 @@ end)
 
 -- main loop ------------------------------------------------------------------
 local flipAccum = 0
+local idleAccum = 0
 local wasFlipped = false
 
 RunService.Heartbeat:Connect(function(dt)
     if not RR.alive then return end
     local cfg = RR.cfg.veh
+    local active = cfg.fly or cfg.speed or cfg.jump or cfg.autoFlip
+
+    if not active then
+        -- nothing running: keep the car readout fresh at 4hz instead of doing
+        -- seat lookups and velocity math every frame for no reason
+        idleAccum = idleAccum + dt
+        if idleAccum < 0.25 then return end
+        idleAccum = 0
+        local model, chassis = RR.findMyCar()
+        RR.car.model, RR.car.chassis = model, chassis
+        return
+    end
+    idleAccum = 0
+
     local model, chassis = RR.findMyCar()
     RR.car.model = model
     RR.car.chassis = chassis
@@ -1962,11 +2196,25 @@ local function clearFly()
     if flyBG then pcall(function() flyBG:Destroy() end) flyBG = nil end
 end
 
+-- character parts are walked with GetDescendants, which is not free. a rig only
+-- changes on respawn, so keep the list for half a second instead of rebuilding
+-- it sixty times a second.
+local partCache = { char = nil, at = 0, list = {} }
+
 local function charParts(char)
-    local t = {}
-    for _, p in ipairs(char:GetDescendants()) do
-        if p:IsA("BasePart") then t[#t + 1] = p end
+    local now = os.clock()
+    if partCache.char == char and now - partCache.at < 0.5 then
+        return partCache.list
     end
+    local t = {}
+    local ok, desc = pcall(char.GetDescendants, char)
+    if ok then
+        for i = 1, #desc do
+            local p = desc[i]
+            if p:IsA("BasePart") then t[#t + 1] = p end
+        end
+    end
+    partCache.char, partCache.at, partCache.list = char, now, t
     return t
 end
 
@@ -1981,9 +2229,16 @@ local function applyHumanoid(hum)
     end
 end
 
+local noclipAccum = 0
+
 RunService.Heartbeat:Connect(function(dt)
     if not RR.alive then return end
     local cfg = RR.cfg.ply
+    if not (cfg.walk or cfg.jump or cfg.noclip or cfg.freeze or cfg.fly) then
+        if flyBV or flyBG then clearFly() end
+        return
+    end
+
     local char, hum, hrp = getChar()
     if not (char and hum and hrp) then
         clearFly()
@@ -1999,8 +2254,14 @@ RunService.Heartbeat:Connect(function(dt)
     end
 
     if cfg.noclip then
-        for _, p in ipairs(charParts(char)) do
-            if p.CanCollide then p.CanCollide = false end
+        noclipAccum = noclipAccum + dt
+        if noclipAccum >= 0.1 then
+            noclipAccum = 0
+            local parts = charParts(char)
+            for i = 1, #parts do
+                local p = parts[i]
+                if p.CanCollide then p.CanCollide = false end
+            end
         end
     end
 
@@ -2363,6 +2624,16 @@ UI.Toggle(visPage, "Fullbright", RR.cfg.esp.fullbright, function(v)
     RR.cfg.esp.fullbright = v
     RR.setFullbright(v)
 end)
+
+UI.Section(visPage, "performance")
+UI.Slider(visPage, "ESP refresh rate", 10, 60, RR.cfg.esp.rate, 0, "hz", function(v)
+    RR.cfg.esp.rate = math.floor(v)
+end)
+UI.Slider(visPage, "ESP max distance", 100, 5000, RR.cfg.esp.maxDist, 0, " studs", function(v)
+    RR.cfg.esp.maxDist = math.floor(v)
+end)
+UI.Toggle(visPage, "Auto quality drop", RR.cfg.esp.adaptive, function(v) RR.cfg.esp.adaptive = v end)
+UI.Label(visPage, "Auto quality drop skips skeletons and tracers for a couple of seconds whenever a pass costs more than 8ms.")
 
 -- ============================================================================
 -- VEHICLE PAGE

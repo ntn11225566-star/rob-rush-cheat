@@ -91,6 +91,16 @@ UI.Toggle(visPage, "Fullbright", RR.cfg.esp.fullbright, function(v)
     RR.setFullbright(v)
 end)
 
+UI.Section(visPage, "performance")
+UI.Slider(visPage, "ESP refresh rate", 10, 60, RR.cfg.esp.rate, 0, "hz", function(v)
+    RR.cfg.esp.rate = math.floor(v)
+end)
+UI.Slider(visPage, "ESP max distance", 100, 5000, RR.cfg.esp.maxDist, 0, " studs", function(v)
+    RR.cfg.esp.maxDist = math.floor(v)
+end)
+UI.Toggle(visPage, "Auto quality drop", RR.cfg.esp.adaptive, function(v) RR.cfg.esp.adaptive = v end)
+UI.Label(visPage, "Auto quality drop skips skeletons and tracers for a couple of seconds whenever a pass costs more than 8ms.")
+
 -- ============================================================================
 -- VEHICLE PAGE
 -- ============================================================================

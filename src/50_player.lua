@@ -8,11 +8,25 @@ local function clearFly()
     if flyBG then pcall(function() flyBG:Destroy() end) flyBG = nil end
 end
 
+-- character parts are walked with GetDescendants, which is not free. a rig only
+-- changes on respawn, so keep the list for half a second instead of rebuilding
+-- it sixty times a second.
+local partCache = { char = nil, at = 0, list = {} }
+
 local function charParts(char)
-    local t = {}
-    for _, p in ipairs(char:GetDescendants()) do
-        if p:IsA("BasePart") then t[#t + 1] = p end
+    local now = os.clock()
+    if partCache.char == char and now - partCache.at < 0.5 then
+        return partCache.list
     end
+    local t = {}
+    local ok, desc = pcall(char.GetDescendants, char)
+    if ok then
+        for i = 1, #desc do
+            local p = desc[i]
+            if p:IsA("BasePart") then t[#t + 1] = p end
+        end
+    end
+    partCache.char, partCache.at, partCache.list = char, now, t
     return t
 end
 
@@ -27,9 +41,16 @@ local function applyHumanoid(hum)
     end
 end
 
+local noclipAccum = 0
+
 RunService.Heartbeat:Connect(function(dt)
     if not RR.alive then return end
     local cfg = RR.cfg.ply
+    if not (cfg.walk or cfg.jump or cfg.noclip or cfg.freeze or cfg.fly) then
+        if flyBV or flyBG then clearFly() end
+        return
+    end
+
     local char, hum, hrp = getChar()
     if not (char and hum and hrp) then
         clearFly()
@@ -45,8 +66,14 @@ RunService.Heartbeat:Connect(function(dt)
     end
 
     if cfg.noclip then
-        for _, p in ipairs(charParts(char)) do
-            if p.CanCollide then p.CanCollide = false end
+        noclipAccum = noclipAccum + dt
+        if noclipAccum >= 0.1 then
+            noclipAccum = 0
+            local parts = charParts(char)
+            for i = 1, #parts do
+                local p = parts[i]
+                if p.CanCollide then p.CanCollide = false end
+            end
         end
     end
 

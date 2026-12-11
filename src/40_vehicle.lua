@@ -10,23 +10,57 @@ local function localHumanoid()
     return hum
 end
 
+local carCache = { at = 0, hum = nil, model = nil, chassis = nil }
+
 function RR.findMyCar()
     local hum = localHumanoid()
-    if not hum then return nil end
-    local folder = CarsFolder
-    if not folder then return nil end
-    for _, model in ipairs(folder:GetChildren()) do
-        if model:IsA("Model") then
-            local seat = model:FindFirstChild("DriverSeat", true)
-            if seat and seat:IsA("VehicleSeat") and seat.Occupant == hum then
-                local chassis = model:FindFirstChild("Chassis")
-                if chassis and chassis:IsA("BasePart") then
-                    return model, chassis
+    if not hum then
+        carCache.hum, carCache.model, carCache.chassis = nil, nil, nil
+        return nil
+    end
+
+    local now = os.clock()
+    if carCache.hum == hum and now - carCache.at < 0.25 then
+        return carCache.model, carCache.chassis
+    end
+
+    local model, chassis
+
+    -- humanoid.SeatPart is one property read. the old version walked every car
+    -- in the folder and ran a recursive FindFirstChild("DriverSeat") on each,
+    -- sixty times a second, whether or not you were even in a vehicle.
+    local seat = hum.SeatPart
+    if seat and seat:IsA("BasePart") then
+        local node = seat
+        for _ = 1, 6 do
+            node = node.Parent
+            if not node then break end
+            local c = node:FindFirstChild("Chassis")
+            if c and c:IsA("BasePart") then
+                model, chassis = node, c
+                break
+            end
+        end
+    end
+
+    if not model and CarsFolder then
+        for _, m in ipairs(CarsFolder:GetChildren()) do
+            if m:IsA("Model") then
+                local s = m:FindFirstChild("DriverSeat", true)
+                if s and s:IsA("VehicleSeat") and s.Occupant == hum then
+                    local c = m:FindFirstChild("Chassis")
+                    if c and c:IsA("BasePart") then
+                        model, chassis = m, c
+                        break
+                    end
                 end
             end
         end
     end
-    return nil
+
+    carCache.at, carCache.hum = now, hum
+    carCache.model, carCache.chassis = model, chassis
+    return model, chassis
 end
 
 -- ram damage interceptor ------------------------------------------------------
@@ -60,11 +94,26 @@ end)
 
 -- main loop ------------------------------------------------------------------
 local flipAccum = 0
+local idleAccum = 0
 local wasFlipped = false
 
 RunService.Heartbeat:Connect(function(dt)
     if not RR.alive then return end
     local cfg = RR.cfg.veh
+    local active = cfg.fly or cfg.speed or cfg.jump or cfg.autoFlip
+
+    if not active then
+        -- nothing running: keep the car readout fresh at 4hz instead of doing
+        -- seat lookups and velocity math every frame for no reason
+        idleAccum = idleAccum + dt
+        if idleAccum < 0.25 then return end
+        idleAccum = 0
+        local model, chassis = RR.findMyCar()
+        RR.car.model, RR.car.chassis = model, chassis
+        return
+    end
+    idleAccum = 0
+
     local model, chassis = RR.findMyCar()
     RR.car.model = model
     RR.car.chassis = chassis

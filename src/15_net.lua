@@ -38,7 +38,11 @@ function RR.getRemote(name, timeout)
 end
 
 -- interceptors ---------------------------------------------------------------
+-- kept as an ordered list for display, but dispatch goes through a per-remote
+-- map. the old hook scanned the whole array for every FireServer in the game,
+-- and allocated an args table before it even knew if it cared.
 RR.interceptors = {}
+local hookMap = {}
 
 function RR.addInterceptor(remote, fn, label)
     RR.interceptors[#RR.interceptors + 1] = {
@@ -46,15 +50,19 @@ function RR.addInterceptor(remote, fn, label)
         fn = fn,
         label = label or tostring(remote),
     }
+    local list = hookMap[remote]
+    if not list then
+        list = {}
+        hookMap[remote] = list
+    end
+    list[#list + 1] = fn
 end
 
-local function runInterceptors(remote, args)
-    for _, entry in ipairs(RR.interceptors) do
-        if entry.remote == remote then
-            local ok, newArgs = pcall(entry.fn, args)
-            if ok and type(newArgs) == "table" then
-                args = newArgs
-            end
+local function runInterceptors(list, args)
+    for i = 1, #list do
+        local ok, newArgs = pcall(list[i], args)
+        if ok and type(newArgs) == "table" then
+            args = newArgs
         end
     end
     return args
@@ -62,6 +70,7 @@ end
 
 -- namecall hook --------------------------------------------------------------
 RR.hookState = { installed = false, original = nil, busy = false }
+local hookBusy = false
 
 function RR.installHook()
     if RR.hookState.installed then return true end
@@ -73,24 +82,20 @@ function RR.installHook()
         RR.hookState.original = original
         setreadonly(mt, false)
         mt.__namecall = newcclosure(function(self, ...)
-            local method = getnamecallmethod()
-            if method == "FireServer" and not RR.hookState.busy and #RR.interceptors > 0 then
-                local n = select("#", ...)
-                if n > 0 then
-                    local args = { ... }
-                    local target = nil
-                    for _, entry in ipairs(RR.interceptors) do
-                        if entry.remote == self then target = true break end
-                    end
-                    if target then
-                        RR.hookState.busy = true
-                        local newArgs = runInterceptors(self, args)
-                        RR.hookState.busy = false
-                        if newArgs ~= args then
-                            return original(self, table.unpack(newArgs, 1, n))
-                        end
-                    end
-                end
+            -- hot path: anything that is not a hooked FireServer leaves without
+            -- touching the varargs, so ordinary method calls stay cheap
+            if hookBusy then return original(self, ...) end
+            if getnamecallmethod() ~= "FireServer" then return original(self, ...) end
+            local list = hookMap[self]
+            if not list then return original(self, ...) end
+
+            local args = { ... }
+            local n = select("#", ...)
+            hookBusy = true
+            local newArgs = runInterceptors(list, args)
+            hookBusy = false
+            if newArgs ~= args then
+                return original(self, table.unpack(newArgs, 1, n))
             end
             return original(self, ...)
         end)
@@ -116,9 +121,9 @@ function RR.fire(remote, ...)
     if not remote then return end
     local args = { ... }
     local n = select("#", ...)
-    RR.hookState.busy = true
+    hookBusy = true
     local ok, err = pcall(function() remote:FireServer(table.unpack(args, 1, n)) end)
-    RR.hookState.busy = false
+    hookBusy = false
     if not ok then RR.notify("fire failed: " .. tostring(err), "error") end
 end
 

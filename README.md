@@ -45,6 +45,13 @@ excluded from the ray filter, so another player standing in front of your target
 count as cover — only the map does. Checks are staggered, one per player per 150 ms, and
 only run for players already on screen.
 
+#### Performance
+The render pass is rate-limited (default 30 Hz, slider 10–60) and skips anything past
+*ESP max distance*. Role/weapon labels, car data and `CollectionService` tags are cached
+instead of re-read every frame, and the proximity-prompt scan is chunked across ticks.
+With *Auto quality drop* on, a pass that costs more than 8 ms drops skeletons and tracers
+for two seconds so the game keeps its framerate.
+
 ### Vehicle
 Speed multiplier with hard cap, jump key, fly (camera-relative), auto-flip,
 ram-damage spoof (multiplies the `chassisVelocity` handed to `CarAction:FireServer("hit", ...)`),

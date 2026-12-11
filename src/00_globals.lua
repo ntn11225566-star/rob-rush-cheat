@@ -78,6 +78,9 @@ RR.cfg = {
         crosshair = true,
         fullbright = false,
         visCheck = true,
+        rate = 30,
+        maxDist = 1200,
+        adaptive = true,
         fov = 70,
         clock = -1,
     },
@@ -216,6 +219,18 @@ local function w2s(pos)
     return { x = v.X, y = v.Y, z = v.Z, onScreen = onScreen }
 end
 RR.w2s = w2s
+
+-- allocation-free w2s. the esp pass calls this thousands of times a second and
+-- every call used to build a fresh table - that alone was feeding the gc.
+local function w2sInto(out, pos)
+    local cam = workspace.CurrentCamera
+    if not cam then return false end
+    local v, onScreen = cam:WorldToViewportPoint(pos)
+    if v.Z <= 0 then return false end
+    out.x, out.y, out.z, out.onScreen = v.X, v.Y, v.Z, onScreen
+    return true
+end
+RR.w2sInto = w2sInto
 
 local function getRoleName(plr)
     local role = plr:GetAttribute("RRRole")

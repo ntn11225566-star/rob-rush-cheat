@@ -35,17 +35,30 @@ local function aliveLocal()
     return hum and hum.Health > 0
 end
 
+local targetScratch = {}
+local myRoleCache = { at = 0, value = nil }
+
 function RR.getTarget(fovPixels, needVisible)
     local cam = workspace.CurrentCamera
     if not cam then return nil end
     local vp = cam.ViewportSize
-    local center = Vector2.new(vp.X / 2, vp.Y / 2)
+    local cx, cy = vp.X / 2, vp.Y / 2
     local camPos = cam.CFrame.Position
-    local myRole = roleOf(LP)
+
+    local now = os.clock()
+    if now - myRoleCache.at > 1 then
+        myRoleCache.at = now
+        myRoleCache.value = roleOf(LP)
+    end
+    local myRole = myRoleCache.value
+
     local best, bestScore = nil, math.huge
     local maxDist = RR.cfg.aim.maxDist or 700
+    local fov = fovPixels or 200
+    local players = Players:GetPlayers()
 
-    for _, plr in ipairs(Players:GetPlayers()) do
+    for i = 1, #players do
+        local plr = players[i]
         if plr ~= LP then
             local char, hum, hrp = getChar(plr)
             if char and hum and hrp and hum.Health > 0 then
@@ -56,26 +69,24 @@ function RR.getTarget(fovPixels, needVisible)
                     local dist = (camPos - hrp.Position).Magnitude
                     if dist <= maxDist then
                         local part = aimPartOf(char)
-                        if part then
-                            local s = w2s(part.Position)
-                            if s then
-                                local score = (Vector2.new(s.x, s.y) - center).Magnitude
-                                if score <= (fovPixels or 200) and score < bestScore then
-                                    local visible = RR.isVisible(part, camPos)
-                                    if (not needVisible) or visible then
-                                        bestScore = score
-                                        best = {
-                                            plr = plr,
-                                            char = char,
-                                            hum = hum,
-                                            hrp = hrp,
-                                            part = part,
-                                            pos = part.Position,
-                                            screen = s,
-                                            dist = dist,
-                                            visible = visible,
-                                        }
-                                    end
+                        if part and w2sInto(targetScratch, part.Position) then
+                            local dx, dy = targetScratch.x - cx, targetScratch.y - cy
+                            local score = math.sqrt(dx * dx + dy * dy)
+                            if score <= fov and score < bestScore then
+                                local visible = RR.isVisible(part, camPos)
+                                if (not needVisible) or visible then
+                                    bestScore = score
+                                    best = {
+                                        plr = plr,
+                                        char = char,
+                                        hum = hum,
+                                        hrp = hrp,
+                                        part = part,
+                                        pos = part.Position,
+                                        screen = { x = targetScratch.x, y = targetScratch.y, onScreen = targetScratch.onScreen },
+                                        dist = dist,
+                                        visible = visible,
+                                    }
                                 end
                             end
                         end
@@ -177,61 +188,16 @@ end
 if RR.hasHook or true then
     RunService:BindToRenderStep("RRAimApply", Enum.RenderPriority.Camera.Value + 1, function(dt)
         if not RR.alive then return end
+        if not RR.aim.target or not RR.cfg.aim.camera then return end
         pcall(aimAt, dt)
     end)
 end
 
 -- per-frame targeting --------------------------------------------------------
+-- one render callback for targeting and the target marker. this used to be two
+-- separate RenderStepped connections, both scanning the player list every frame.
 local triggerAccum = 0
-local fireAccum = 0
 local lastShot = 0
-
-RunService.RenderStepped:Connect(function(dt)
-    if not RR.alive then return end
-    local cfg = RR.cfg.aim
-    RR.aim.target = nil
-    RR.aim.silentTarget = nil
-
-    local holding = cfg.enabled and aliveLocal() and UIS:IsKeyDown(cfg.key)
-    local wantSilent = cfg.silent or cfg.triggerbot
-
-    if cfg.enabled or wantSilent then
-        -- camera target sticks to crosshair fov, silent target uses its own radius
-        if cfg.enabled then
-            RR.aim.target = RR.getTarget(cfg.fov, cfg.visible)
-        end
-        if wantSilent then
-            local needVis = not cfg.wallbang
-            RR.aim.silentTarget = RR.getTarget(cfg.silentFov, needVis)
-        end
-    end
-
-    if cfg.enabled and holding and RR.aim.target then
-        local t = RR.aim.target
-        RR.aim.mode = "camera"
-        if cfg.autoFire and os.clock() - lastShot >= cfg.fireDelay then
-            lastShot = os.clock()
-            RR.pressMouse()
-        end
-    else
-        RR.aim.mode = "none"
-    end
-
-    -- triggerbot: only when not already auto-firing
-    if cfg.triggerbot and not cfg.autoFire then
-        triggerAccum = triggerAccum + dt
-        if triggerAccum >= 0.02 then
-            triggerAccum = 0
-            local t = RR.aim.silentTarget or RR.aim.target
-            if t and (t.visible or cfg.wallbang) and not isACLocked() then
-                if os.clock() - lastShot >= cfg.triggerDelay then
-                    lastShot = os.clock()
-                    RR.pressMouse()
-                end
-            end
-        end
-    end
-end)
 
 -- aim target marker (drawn through Drawing if present) -----------------------
 local marker = nil
@@ -248,8 +214,55 @@ if hasDraw then
     end)
 end
 
-RunService.RenderStepped:Connect(function()
+RunService.RenderStepped:Connect(function(dt)
     if not RR.alive then return end
+    local cfg = RR.cfg.aim
+    RR.aim.target = nil
+    RR.aim.silentTarget = nil
+
+    local wantCamera = cfg.enabled
+    local wantSilent = cfg.silent or cfg.triggerbot
+    if wantCamera or wantSilent then
+        local holding = wantCamera and aliveLocal() and UIS:IsKeyDown(cfg.key)
+
+        -- camera target sticks to crosshair fov, silent target uses its own radius
+        if wantCamera then
+            RR.aim.target = RR.getTarget(cfg.fov, cfg.visible)
+        end
+        if wantSilent then
+            local needVis = not cfg.wallbang
+            RR.aim.silentTarget = RR.getTarget(cfg.silentFov, needVis)
+        end
+
+        if wantCamera and holding and RR.aim.target then
+            RR.aim.mode = "camera"
+            if cfg.autoFire and os.clock() - lastShot >= cfg.fireDelay then
+                lastShot = os.clock()
+                RR.pressMouse()
+            end
+        else
+            RR.aim.mode = "none"
+        end
+
+        -- triggerbot: only when not already auto-firing
+        if cfg.triggerbot and not cfg.autoFire then
+            triggerAccum = triggerAccum + dt
+            if triggerAccum >= 0.02 then
+                triggerAccum = 0
+                local t = RR.aim.silentTarget or RR.aim.target
+                if t and (t.visible or cfg.wallbang) and not isACLocked() then
+                    if os.clock() - lastShot >= cfg.triggerDelay then
+                        lastShot = os.clock()
+                        RR.pressMouse()
+                    end
+                end
+            end
+        end
+    else
+        RR.aim.mode = "none"
+    end
+
+    -- marker
     if marker then
         local t = RR.aim.target or RR.aim.silentTarget
         if t and t.screen then
