@@ -123,6 +123,8 @@ RR.cfg = {
         promptAll = false,
         spy = false,
         watermark = true,
+        menuKey = Enum.KeyCode.Insert,
+        panicKey = Enum.KeyCode.End,
     },
 }
 
@@ -407,6 +409,35 @@ if RF then
 end
 RR.window = window
 
+-- menu key -------------------------------------------------------------------
+-- gen2 owns the toggle (it listens on window.settings.toggleKeybind), so we
+-- push our key into its setting instead of connecting a second InputBegan and
+-- toggling twice on one press.
+function RR.setMenuKey(key)
+    if not key then return end
+    RR.cfg.misc.menuKey = key
+    local w = RR.window
+    if not w then return end
+    pcall(function()
+        if w.settings then w.settings.toggleKeybind = key end
+        if w.SaveSettings then w:SaveSettings() end
+    end)
+end
+
+-- gen2 stores its settings on disk, so a key picked last session comes back as
+-- the window is built. only override it when it is still the factory K.
+do
+    local saved = nil
+    if window then
+        pcall(function() saved = window.settings and window.settings.toggleKeybind end)
+    end
+    if saved and saved ~= Enum.KeyCode.K and saved ~= Enum.KeyCode.Unknown then
+        RR.cfg.misc.menuKey = saved
+    else
+        RR.setMenuKey(RR.cfg.misc.menuKey)
+    end
+end
+
 -- notifications --------------------------------------------------------------
 local baseNotify = RR.notify
 function RR.notify(text, kind)
@@ -532,16 +563,22 @@ function UI.Cycler(page, name, options, default, callback)
     return UI.Dropdown(page, name, options, callback, default)
 end
 
-function UI.Keybind(page, name, default, callback)
+function UI.Keybind(page, name, default, callback, opts)
     if not (page and page.CreateKeybind) then return dummyHandle() end
+    local props = {
+        name = name,
+        value = default,
+        onChanged = function(k)
+            if callback then pcall(callback, k) end
+        end,
+    }
+    if opts then
+        for k, v in pairs(opts) do
+            if props[k] == nil then props[k] = v end
+        end
+    end
     local ok, el = pcall(function()
-        return page:CreateKeybind({
-            name = name,
-            value = default,
-            onChanged = function(k)
-                if callback then pcall(callback, k) end
-            end,
-        })
+        return page:CreateKeybind(props)
     end)
     return (ok and el) or dummyHandle()
 end
@@ -2785,6 +2822,15 @@ UI.Label(expPage, "Spy logs RemoteEvent traffic into the box above (client-bound
 -- SETTINGS PAGE
 -- ============================================================================
 local setPage = UI.pages.misc
+UI.Section(setPage, "hotkeys")
+UI.Keybind(setPage, "Menu toggle key", RR.cfg.misc.menuKey, function(k)
+    RR.setMenuKey(k)
+end, { isMenuToggle = true })
+UI.Keybind(setPage, "Panic key (unload)", RR.cfg.misc.panicKey, function(k)
+    RR.cfg.misc.panicKey = k
+end)
+UI.Label(setPage, "Menu toggle hides/shows the window. Panic unloads the whole cheat.")
+
 UI.Section(setPage, "interface")
 UI.Toggle(setPage, "Watermark", RR.cfg.misc.watermark, function(v) RR.cfg.misc.watermark = v end)
 UI.Button(setPage, "Reopen UI", function()
@@ -2837,14 +2883,16 @@ GENV.RR_Destroy = RR_Destroy
 
 -- startup toast --------------------------------------------------------------
 task.delay(0.6, function()
-    RR.notify("loaded - INSERT or the menu key to toggle", "ok")
+    local keyName = RR.cfg.misc.menuKey and RR.cfg.misc.menuKey.Name or "INSERT"
+    RR.notify("loaded - " .. keyName .. " toggles the menu", "ok")
 end)
 
 UIS.InputBegan:Connect(function(input, processed)
     if processed then return end
-    if input.KeyCode == Enum.KeyCode.Insert then
+    -- gen2 already toggles on this key; only step in when there is no window
+    if not RR.window and input.KeyCode == RR.cfg.misc.menuKey then
         RR.toggleUI()
-    elseif input.KeyCode == Enum.KeyCode.End then
+    elseif input.KeyCode == RR.cfg.misc.panicKey then
         if RR_Destroy then RR_Destroy() end
     end
 end)

@@ -95,6 +95,19 @@ local dd = MockRayfield.find('Hitbox')
 if dd and dd.props.callback then dd.props.callback('Torso') end
 print('dropdown wired -> cfg.aim.part=' .. tostring(RR.cfg.aim.part))
 
+-- menu toggle key rebind: cfg and the live gen2 setting must move together
+local mk = MockRayfield.find('Menu toggle key')
+if mk and mk.props.onChanged then mk.props.onChanged(Enum.KeyCode.F2) end
+local live = MockRayfield.window.settings.toggleKeybind
+local okKey = RR.cfg.misc.menuKey == Enum.KeyCode.F2 and live == Enum.KeyCode.F2
+print('menu key wired -> cfg=' .. tostring(RR.cfg.misc.menuKey.Name)
+    .. ' gen2=' .. tostring(live and live.Name) .. ' ok=' .. tostring(okKey))
+if not okKey then error('menu key rebind did not reach the window') end
+
+local pk = MockRayfield.find('Panic key (unload)')
+if pk and pk.props.onChanged then pk.props.onChanged(Enum.KeyCode.P) end
+print('panic key wired -> cfg=' .. tostring(RR.cfg.misc.panicKey.Name))
+
 RR.notify('notify test', 'ok')
 print('notify called -> ' .. tostring(C.Notify))
 

@@ -69,7 +69,8 @@ mode, remote spy console, and manual buttons for the dev remotes the client neve
 flip, so it is your click, not an automatic loop.
 
 ### Settings
-Watermark toggle, reopen UI, rejoin, unload.
+Menu toggle key and panic key (both rebindable — *Menu toggle key* writes straight into the
+Gen2 window setting, so one press toggles once), watermark toggle, reopen UI, rejoin, unload.
 
 ## Anti-cheat notes
 

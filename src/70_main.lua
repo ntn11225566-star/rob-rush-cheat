@@ -251,6 +251,15 @@ UI.Label(expPage, "Spy logs RemoteEvent traffic into the box above (client-bound
 -- SETTINGS PAGE
 -- ============================================================================
 local setPage = UI.pages.misc
+UI.Section(setPage, "hotkeys")
+UI.Keybind(setPage, "Menu toggle key", RR.cfg.misc.menuKey, function(k)
+    RR.setMenuKey(k)
+end, { isMenuToggle = true })
+UI.Keybind(setPage, "Panic key (unload)", RR.cfg.misc.panicKey, function(k)
+    RR.cfg.misc.panicKey = k
+end)
+UI.Label(setPage, "Menu toggle hides/shows the window. Panic unloads the whole cheat.")
+
 UI.Section(setPage, "interface")
 UI.Toggle(setPage, "Watermark", RR.cfg.misc.watermark, function(v) RR.cfg.misc.watermark = v end)
 UI.Button(setPage, "Reopen UI", function()
@@ -303,14 +312,16 @@ GENV.RR_Destroy = RR_Destroy
 
 -- startup toast --------------------------------------------------------------
 task.delay(0.6, function()
-    RR.notify("loaded - INSERT or the menu key to toggle", "ok")
+    local keyName = RR.cfg.misc.menuKey and RR.cfg.misc.menuKey.Name or "INSERT"
+    RR.notify("loaded - " .. keyName .. " toggles the menu", "ok")
 end)
 
 UIS.InputBegan:Connect(function(input, processed)
     if processed then return end
-    if input.KeyCode == Enum.KeyCode.Insert then
+    -- gen2 already toggles on this key; only step in when there is no window
+    if not RR.window and input.KeyCode == RR.cfg.misc.menuKey then
         RR.toggleUI()
-    elseif input.KeyCode == Enum.KeyCode.End then
+    elseif input.KeyCode == RR.cfg.misc.panicKey then
         if RR_Destroy then RR_Destroy() end
     end
 end)

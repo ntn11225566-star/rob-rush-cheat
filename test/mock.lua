@@ -547,6 +547,8 @@ do
     end
 
     local window = makeContainer("window")
+    window.settings = { toggleKeybind = Enum.KeyCode.K }
+    function window:SaveSettings() record("SaveSettings") end
     function window:Notify() record("Notify") end
     function window:Toast() record("Toast") end
     function window:Show() record("Show") end

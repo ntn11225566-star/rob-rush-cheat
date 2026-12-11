@@ -115,6 +115,8 @@ RR.cfg = {
         promptAll = false,
         spy = false,
         watermark = true,
+        menuKey = Enum.KeyCode.Insert,
+        panicKey = Enum.KeyCode.End,
     },
 }
 

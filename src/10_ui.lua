@@ -151,6 +151,35 @@ if RF then
 end
 RR.window = window
 
+-- menu key -------------------------------------------------------------------
+-- gen2 owns the toggle (it listens on window.settings.toggleKeybind), so we
+-- push our key into its setting instead of connecting a second InputBegan and
+-- toggling twice on one press.
+function RR.setMenuKey(key)
+    if not key then return end
+    RR.cfg.misc.menuKey = key
+    local w = RR.window
+    if not w then return end
+    pcall(function()
+        if w.settings then w.settings.toggleKeybind = key end
+        if w.SaveSettings then w:SaveSettings() end
+    end)
+end
+
+-- gen2 stores its settings on disk, so a key picked last session comes back as
+-- the window is built. only override it when it is still the factory K.
+do
+    local saved = nil
+    if window then
+        pcall(function() saved = window.settings and window.settings.toggleKeybind end)
+    end
+    if saved and saved ~= Enum.KeyCode.K and saved ~= Enum.KeyCode.Unknown then
+        RR.cfg.misc.menuKey = saved
+    else
+        RR.setMenuKey(RR.cfg.misc.menuKey)
+    end
+end
+
 -- notifications --------------------------------------------------------------
 local baseNotify = RR.notify
 function RR.notify(text, kind)
@@ -276,16 +305,22 @@ function UI.Cycler(page, name, options, default, callback)
     return UI.Dropdown(page, name, options, callback, default)
 end
 
-function UI.Keybind(page, name, default, callback)
+function UI.Keybind(page, name, default, callback, opts)
     if not (page and page.CreateKeybind) then return dummyHandle() end
+    local props = {
+        name = name,
+        value = default,
+        onChanged = function(k)
+            if callback then pcall(callback, k) end
+        end,
+    }
+    if opts then
+        for k, v in pairs(opts) do
+            if props[k] == nil then props[k] = v end
+        end
+    end
     local ok, el = pcall(function()
-        return page:CreateKeybind({
-            name = name,
-            value = default,
-            onChanged = function(k)
-                if callback then pcall(callback, k) end
-            end,
-        })
+        return page:CreateKeybind(props)
     end)
     return (ok and el) or dummyHandle()
 end
