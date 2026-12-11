@@ -10,6 +10,15 @@ payloads match what the game actually sends.
 loadstring(game:HttpGet("https://raw.githubusercontent.com/ntn11225566-star/rob-rush-cheat/main/RobRush.lua"))()
 ```
 
+**If that throws `attempt to call a nil value` on line 1**, the fetch came back empty —
+raw.githubusercontent rate-limits, and most executors return `nil` from `HttpGet` instead
+of erroring. Load `loader.lua` instead: it retries each mirror, rejects error pages, and
+only compiles a real body.
+
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/ntn11225566-star/rob-rush-cheat/main/loader.lua"))()
+```
+
 `INSERT` toggles the UI (`END` unloads). The menu is **Rayfield Gen2**, loaded at
 runtime from `https://sirius.menu/gen2`, so the interface stays current without a
 rebuild. If Rayfield cannot load, the hub still runs headless on its default config.
