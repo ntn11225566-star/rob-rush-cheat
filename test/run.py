@@ -134,6 +134,54 @@ MockWall = false
 RR.cfg.ply.fly = false
 tick(2)
 
+-- config: save, mutate, reload, enum round-trip
+RR.cfg.aim.key = Enum.KeyCode.G
+RR.cfg.aim.fov = 133
+RR.cfg.esp.rate = 45
+RR.cfg.misc.menuKey = Enum.KeyCode.F4
+local savedOk = RR.config.save(true)
+
+print('config save -> ' .. tostring(savedOk) .. ' hasFile=' .. tostring(RR.config.hasFile()))
+RR.cfg.aim.key = Enum.KeyCode.C
+RR.cfg.aim.fov = 1
+RR.cfg.esp.rate = 5
+RR.cfg.misc.menuKey = Enum.KeyCode.Insert
+local loadOk = RR.config.load(nil, true)
+print('config load -> ' .. tostring(loadOk)
+    .. ' fov=' .. tostring(RR.cfg.aim.fov)
+    .. ' rate=' .. tostring(RR.cfg.esp.rate)
+    .. ' key=' .. tostring(RR.cfg.aim.key.Name)
+    .. ' menu=' .. tostring(RR.cfg.misc.menuKey.Name))
+if not (loadOk and RR.cfg.aim.fov == 133 and RR.cfg.esp.rate == 45
+        and RR.cfg.aim.key == Enum.KeyCode.G and RR.cfg.misc.menuKey == Enum.KeyCode.F4) then
+    error('config round-trip failed')
+end
+
+-- corrupt file must not blow up or scramble live settings
+writefile(RR.config.path, "{not json")
+local badOk = RR.config.load(nil, true)
+print('corrupt load -> ' .. tostring(badOk) .. ' fov kept=' .. tostring(RR.cfg.aim.fov))
+if badOk or RR.cfg.aim.fov ~= 133 then error('corrupt config was applied') end
+
+-- reset restores factory values
+RR.config.reset()
+print('reset -> fov=' .. tostring(RR.cfg.aim.fov) .. ' rate=' .. tostring(RR.cfg.esp.rate)
+    .. ' key=' .. tostring(RR.cfg.aim.key))
+if RR.cfg.aim.fov ~= 160 or RR.cfg.esp.rate ~= 30 then error('reset did not restore defaults') end
+
+-- slots
+RR.cfg.esp.rate = 55
+RR.config.save("farm", true)
+local slots = RR.config.slots()
+print('slots -> ' .. table.concat(slots, ","))
+if #slots ~= 1 or slots[1] ~= "farm" then error('slot listing wrong') end
+RR.cfg.esp.rate = 7
+RR.config.load("farm", true)
+print('slot load -> rate=' .. tostring(RR.cfg.esp.rate))
+if RR.cfg.esp.rate ~= 55 then error('slot load failed') end
+
+print('config delete -> ' .. tostring(delfile and pcall(delfile, "RobRush.cfg.farm.json")))
+
 RR_Destroy()
 __drainQueue(500)
 print('MOCK OK')

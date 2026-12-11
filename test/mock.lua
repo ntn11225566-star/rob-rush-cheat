@@ -461,7 +461,118 @@ do
     ReplicatedStorage = rs
     Lighting = lighting
     CollectionService = collection
-    HttpService = newInstance("HttpService", "HttpService")
+    HttpService = (function()
+        local function enc(v)
+            local t = type(v)
+            if t == "nil" then return "null" end
+            if t == "boolean" then return tostring(v) end
+            if t == "number" then
+                if v ~= v or v == math.huge or v == -math.huge then return "null" end
+                return tostring(v)
+            end
+            if t == "string" then
+                return '"' .. v:gsub('[%c"\\]', function(c)
+                    if c == '"' then return '\\"' end
+                    if c == '\\' then return '\\\\' end
+                    return string.format("\\u%04x", c:byte())
+                end) .. '"'
+            end
+            if t == "table" then
+                if #v > 0 then
+                    local parts = {}
+                    for i = 1, #v do parts[i] = enc(v[i]) end
+                    return "[" .. table.concat(parts, ",") .. "]"
+                end
+                local parts = {}
+                for k, val in pairs(v) do
+                    parts[#parts + 1] = enc(tostring(k)) .. ":" .. enc(val)
+                end
+                return "{" .. table.concat(parts, ",") .. "}"
+            end
+            return "null"
+        end
+        local function dec(s)
+            local i = 1
+            local function ws() while i <= #s and s:sub(i, i):match("%s") do i = i + 1 end end
+            local parse
+            local function str()
+                i = i + 1
+                local out = {}
+                while i <= #s do
+                    local c = s:sub(i, i)
+                    if c == '"' then i = i + 1 return table.concat(out) end
+                    if c == "\\" then
+                        local n = s:sub(i + 1, i + 1)
+                        i = i + 2
+                        if n == "u" then
+                            out[#out + 1] = utf8.char(tonumber(s:sub(i, i + 3), 16))
+                            i = i + 4
+                        elseif n == "n" then out[#out + 1] = "\n"
+                        elseif n == "t" then out[#out + 1] = "\t"
+                        else out[#out + 1] = n end
+                    else
+                        out[#out + 1] = c
+                        i = i + 1
+                    end
+                end
+                error("unterminated string")
+            end
+            function parse()
+                ws()
+                local c = s:sub(i, i)
+                if c == "{" then
+                    i = i + 1
+                    local t = {}
+                    ws()
+                    if s:sub(i, i) == "}" then i = i + 1 return t end
+                    while true do
+                        ws()
+                        local k = str()
+                        ws()
+                        i = i + 1 -- colon
+                        t[k] = parse()
+                        ws()
+                        local d = s:sub(i, i)
+                        i = i + 1
+                        if d == "}" then return t end
+                    end
+                elseif c == "[" then
+                    i = i + 1
+                    local t = {}
+                    ws()
+                    if s:sub(i, i) == "]" then i = i + 1 return t end
+                    while true do
+                        t[#t + 1] = parse()
+                        ws()
+                        local d = s:sub(i, i)
+                        i = i + 1
+                        if d == "]" then return t end
+                    end
+                elseif c == '"' then
+                    return str()
+                elseif s:sub(i, i + 3) == "true" then i = i + 4 return true
+                elseif s:sub(i, i + 4) == "false" then i = i + 5 return false
+                elseif s:sub(i, i + 3) == "null" then i = i + 4 return nil
+                else
+                    local num = s:match("^-?%d+%.?%d*[eE]?[-+]?%d*", i)
+                    i = i + #num
+                    return tonumber(num)
+                end
+            end
+            return parse()
+        end
+        return {
+            JSONEncode = function(_, v) return enc(v) end,
+            JSONDecode = function(_, s) return dec(s) end,
+        }
+    end)()
+    SERVICES.HttpService = HttpService
+    -- fake executor filesystem, shared across the test run
+    local vfs = {}
+    writefile = function(path, data) vfs[path] = tostring(data) end
+    readfile = function(path) assert(vfs[path], "missing file " .. tostring(path)) return vfs[path] end
+    isfile = function(path) return vfs[path] ~= nil end
+    listfiles = function() local out = {} for k in pairs(vfs) do out[#out + 1] = k end return out end
     TeleportService = teleport
     VirtualInputManager = vim
 

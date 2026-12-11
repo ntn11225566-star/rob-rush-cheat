@@ -7,9 +7,8 @@
 RR.config = { path = "RobRush.cfg.json", slot = nil, lastError = nil }
 
 local HS = game:GetService("HttpService")
-local hasFS = (typeof(writefile) == "function")
-    and (typeof(readfile) == "function")
-    and (typeof(isfile) == "function")
+local hasFS = (typeof(writefile) == "function") and (typeof(readfile) == "function")
+local canList = typeof(isfile) == "function"
 
 local function pathFor(slot)
     if slot and slot ~= "" then
@@ -20,9 +19,15 @@ end
 
 -- Enum items do not survive JSON. they go out as "Enum:KeyCode:F2" and come
 -- back through a whitelist lookup, so a hand-edited file cannot conjure junk.
+-- shape check as well as typeof: the test harness fakes enums as plain tables.
+local function isEnumItem(v)
+    if typeof(v) == "EnumItem" then return true end
+    return type(v) == "table" and type(v.Name) == "string" and type(v.EnumType) == "string"
+end
+
 local function pack(value)
-    if typeof(value) == "EnumItem" then
-        return "Enum:" .. value.EnumType.Name .. ":" .. value.Name
+    if isEnumItem(value) then
+        return "Enum:" .. value.EnumType .. ":" .. value.Name
     end
     return value
 end
@@ -40,9 +45,11 @@ end
 
 -- Walks the shape of the defaults, never the file. a stale config cannot add
 -- keys that no longer exist, and a wrong type is dropped instead of applied.
+-- enum items are tables under the hood, so they must be checked first or the
+-- walk will try to recurse into them.
 local function apply(dst, src)
     for k, v in pairs(dst) do
-        if type(v) == "table" then
+        if type(v) == "table" and not isEnumItem(v) then
             if type(src[k]) == "table" then apply(v, src[k]) end
         else
             local incoming = src[k]
@@ -100,8 +107,10 @@ function RR.config.load(slot, silent)
         return false
     end
     local file = pathFor(slot)
-    local present = pcall(isfile, file)
-    if not present then return false end
+    if canList then
+        local present = pcall(isfile, file)
+        if not present then return false end
+    end
     local ok, raw = pcall(readfile, file)
     if not ok or type(raw) ~= "string" or #raw == 0 then return false end
     local decodedOk, data = pcall(function() return HS:JSONDecode(raw) end)
@@ -122,6 +131,16 @@ function RR.config.reset()
     apply(RR.cfg, data)
     RR.notify("defaults restored - applies on next inject", "ok")
     return true
+end
+
+function RR.config.hasFile(slot)
+    if not hasFS then return false end
+    local file = pathFor((type(slot) == "string" and slot) or nil)
+    if canList then
+        local ok, exists = pcall(isfile, file)
+        return ok and exists == true
+    end
+    return pcall(readfile, file)
 end
 
 function RR.config.slots()
