@@ -66,6 +66,38 @@ print('flip -> ' .. tostring(select(2, RR.flipCar())))
 print('ram -> ' .. tostring(select(2, RR.ramNearest())))
 print('remotes -> ' .. tostring(#RR.logRemotes()))
 
+-- rayfield wiring checks
+local C = MockRayfield.counts
+print('rayfield window: ' .. tostring(MockRayfield.window.props and MockRayfield.window.props.name))
+print('tabs=' .. tostring(C.CreateTab)
+    .. ' toggles=' .. tostring(C.CreateToggle)
+    .. ' sliders=' .. tostring(C.CreateSlider)
+    .. ' dropdowns=' .. tostring(C.CreateDropdown)
+    .. ' keybinds=' .. tostring(C.CreateKeybind)
+    .. ' buttons=' .. tostring(C.CreateButton)
+    .. ' texts=' .. tostring(C.CreateText)
+    .. ' sections=' .. tostring(C.CreateSection)
+    .. ' consoles=' .. tostring(C.CreateConsole))
+
+local t = MockRayfield.find('Enable aimbot')
+if t and t.props.callback then t.props.callback(true) end
+print('toggle wired -> cfg.aim.enabled=' .. tostring(RR.cfg.aim.enabled))
+
+local kb = MockRayfield.find('Aim key')
+if kb and kb.props.onChanged then kb.props.onChanged(Enum.KeyCode.X) end
+print('keybind wired -> cfg.aim.key=' .. tostring(RR.cfg.aim.key))
+
+local sl = MockRayfield.find('FOV')
+if sl and sl.props.callback then sl.props.callback(321) end
+print('slider wired -> cfg.aim.fov=' .. tostring(RR.cfg.aim.fov))
+
+local dd = MockRayfield.find('Hitbox')
+if dd and dd.props.callback then dd.props.callback('Torso') end
+print('dropdown wired -> cfg.aim.part=' .. tostring(RR.cfg.aim.part))
+
+RR.notify('notify test', 'ok')
+print('notify called -> ' .. tostring(C.Notify))
+
 RR.cfg.ply.fly = false
 tick(2)
 

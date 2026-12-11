@@ -10,9 +10,19 @@ payloads match what the game actually sends.
 loadstring(game:HttpGet("https://raw.githubusercontent.com/ntn11225566-star/rob-rush-cheat/main/RobRush.lua"))()
 ```
 
-`INSERT` toggles the UI. `END` unloads everything cleanly.
+`INSERT` toggles the UI (`END` unloads). The menu is **Rayfield Gen2**, loaded at
+runtime from `https://sirius.menu/gen2`, so the interface stays current without a
+rebuild. If Rayfield cannot load, the hub still runs headless on its default config.
+
+Rayfield builds its interface in code — no marketplace model, no icon asset ids passed,
+so there is nothing static for an anti-cheat to fingerprint. Secure mode
+(`getgenv().RAYFIELD_SECURE`) turns on automatically when the executor has file access,
+which caches the fonts and chrome locally. Set `getgenv().ROBRUSH_SECURE = false` before
+loading if you want it off while debugging.
 
 ## Tabs
+
+Sidebar layout, seven tabs.
 
 ### Aimbot
 - **Enable aimbot** — camera aim with FOV, smoothing, max distance, team check, visible-only.
@@ -75,7 +85,7 @@ python test/run.py                           # loads the build against a Roblox 
 
 ```
 00_globals   services, RR state, cfg defaults, helpers
-10_ui        window, sidebar, components, notifications
+10_ui        rayfield gen2 window + tab adapters, overlay watermark/crosshair
 15_net       remote cache, interceptor registry, __namecall hook, spy
 20_esp       player / car / loot ESP, render loop
 30_combat    targeting, camera aim, silent aim, triggerbot

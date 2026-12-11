@@ -158,31 +158,41 @@ end)
 -- ============================================================================
 local plrPage = UI.pages.players
 UI.Section(plrPage, "online players")
-local playerListHolder = Instance.new("Frame")
-playerListHolder.Size = UDim2.new(1, 0, 0, 0)
-playerListHolder.AutomaticSize = Enum.AutomaticSize.Y
-playerListHolder.BackgroundTransparency = 1
-playerListHolder.LayoutOrder = 999
-playerListHolder.Parent = plrPage
-local playerListLayout = Instance.new("UIListLayout")
-playerListLayout.Padding = UDim.new(0, 4)
-playerListLayout.SortOrder = Enum.SortOrder.LayoutOrder
-playerListLayout.Parent = playerListHolder
+
+local pickedPlayer = nil
+local playerPick = UI.Dropdown(plrPage, "Pick a player", {}, function(pick)
+    pickedPlayer = pick
+end)
+
+UI.Button(plrPage, "Teleport to selected", function()
+    if not pickedPlayer then
+        RR.notify("pick a player first", "warn")
+        return
+    end
+    local ok, err = RR.teleportToPlayer(pickedPlayer)
+    RR.notify(ok and ("teleported to " .. pickedPlayer) or err, ok and "ok" or "error")
+end)
+
+UI.Button(plrPage, "Refresh list", function()
+    local list = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LP then list[#list + 1] = plr.Name end
+    end
+    pcall(function() playerPick:Refresh(list) end)
+    RR.notify(#list .. " players listed", "ok")
+end)
 
 local function rebuildPlayerList()
-    for _, child in ipairs(playerListHolder:GetChildren()) do
-        if child:IsA("TextButton") then child:Destroy() end
-    end
+    local list = {}
     for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LP then
-            local role = roleOf(plr) or "Civilian"
-            local btn = UI.Button(playerListHolder, plr.DisplayName .. "  [" .. role .. "]", function()
-                local ok, err = RR.teleportToPlayer(plr.Name)
-                RR.notify(ok and ("teleported to " .. plr.DisplayName) or err, ok and "ok" or "error")
-            end)
-            btn.Size = UDim2.new(1, 0, 0, 24)
-        end
+        if plr ~= LP then list[#list + 1] = plr.Name end
     end
+    local stillThere = false
+    for _, n in ipairs(list) do
+        if n == pickedPlayer then stillThere = true end
+    end
+    if not stillThere then pickedPlayer = nil end
+    pcall(function() playerPick:Refresh(list) end)
 end
 
 Players.PlayerAdded:Connect(function() task.defer(rebuildPlayerList) end)
@@ -233,7 +243,7 @@ local setPage = UI.pages.misc
 UI.Section(setPage, "interface")
 UI.Toggle(setPage, "Watermark", RR.cfg.misc.watermark, function(v) RR.cfg.misc.watermark = v end)
 UI.Button(setPage, "Reopen UI", function()
-    if RR.window then RR.window.Visible = true end
+    RR.showUI()
 end)
 UI.Button(setPage, "Rejoin server", function()
     pcall(function()
@@ -273,6 +283,7 @@ function RR_Destroy()
         kill(RR.espCache)
         if RR.gui then RR.gui:Destroy() end
     end)
+    pcall(RR.unloadUI)
     GENV.RR = nil
     GENV.RR_Destroy = nil
     print("[RobRush] unloaded")
@@ -280,14 +291,14 @@ end
 GENV.RR_Destroy = RR_Destroy
 
 -- startup toast --------------------------------------------------------------
-task.delay(0.4, function()
-    RR.notify("loaded - press INSERT to toggle", "ok")
+task.delay(0.6, function()
+    RR.notify("loaded - INSERT or the menu key to toggle", "ok")
 end)
 
 UIS.InputBegan:Connect(function(input, processed)
     if processed then return end
     if input.KeyCode == Enum.KeyCode.Insert then
-        if RR.window then RR.window.Visible = not RR.window.Visible end
+        RR.toggleUI()
     elseif input.KeyCode == Enum.KeyCode.End then
         if RR_Destroy then RR_Destroy() end
     end

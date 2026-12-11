@@ -19,7 +19,8 @@ ORDER = [
 banner = """--[[
     ROB RUSH - external cheat hub
     loadstring(game:HttpGet("https://raw.githubusercontent.com/ntn11225566-star/rob-rush-cheat/main/RobRush.lua"))()
-    insert = toggle ui, end = unload
+    ui: rayfield gen2 (https://sirius.menu/gen2)
+    insert or rayfield's menu key = toggle, end = unload
 ]]
 
 """

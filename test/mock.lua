@@ -467,3 +467,99 @@ do
     typeof = typeof
     warn = print
 end
+
+-- ============================================================================
+-- FAKE RAYFIELD GEN2 - exercises the real adapter path inside the hub
+-- ============================================================================
+do
+    local counts = {}
+    local elements = {}
+    local tabs = {}
+
+    local function record(k)
+        counts[k] = (counts[k] or 0) + 1
+    end
+
+    local function makeElement(kind, props)
+        local el = { kind = kind, props = props, value = props and props.value }
+        function el:Set(v, skip)
+            self.value = v
+            if not skip and self.props and self.props.callback then
+                self.props.callback(v)
+            end
+        end
+        function el:Refresh(list) self.options = list end
+        function el:Append() record("console-append") end
+        function el:Clear() end
+        function el:Lock() end
+        function el:Unlock() end
+        return el
+    end
+
+    local MAKERS = {
+        "CreateToggle", "CreateSlider", "CreateDropdown", "CreateKeybind",
+        "CreateButton", "CreateConsole", "CreateText", "CreateSection",
+    }
+
+    local function makeContainer(label)
+        local c = { label = label }
+        for _, name in ipairs(MAKERS) do
+            c[name] = function(_, props)
+                record(name)
+                local el = makeElement(name, props)
+                elements[#elements + 1] = el
+                return el
+            end
+        end
+        c.CreateGroup = function()
+            record("CreateGroup")
+            return makeContainer("group")
+        end
+        return c
+    end
+
+    local window = makeContainer("window")
+    function window:Notify() record("Notify") end
+    function window:Toast() record("Toast") end
+    function window:Show() record("Show") end
+    function window:Hide() end
+    function window:ToggleHide() record("ToggleHide") end
+    function window:Unload() record("Unload") end
+    function window:ChangeTheme() record("ChangeTheme") end
+    function window:CreateTab(props)
+        record("CreateTab")
+        local tab = makeContainer(props and props.name or "tab")
+        tabs[#tabs + 1] = tab
+        return tab
+    end
+
+    RayfieldFake = {
+        CreateWindow = function(_, props)
+            record("CreateWindow")
+            window.props = props
+            return window
+        end,
+    }
+
+    MockRayfield = {
+        counts = counts,
+        elements = elements,
+        tabs = tabs,
+        window = window,
+        find = function(name)
+            for _, el in ipairs(elements) do
+                if el.props and el.props.name == name then return el end
+            end
+            return nil
+        end,
+    }
+
+    local realLoadstring = loadstring
+    loadstring = function(src)
+        if type(src) == "string" and string.find(src, "rayfield-gen2-src", 1, true) then
+            return function() return RayfieldFake end
+        end
+        return realLoadstring(src)
+    end
+    game.HttpGet = function() return "rayfield-gen2-src" end
+end
