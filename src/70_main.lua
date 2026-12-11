@@ -65,6 +65,29 @@ UI.Button(aimPage, "Test shot (instant)", function()
 end)
 
 -- ============================================================================
+-- WEAPON PAGE (gun mods)
+-- ============================================================================
+UI.Section(aimPage, "weapon")
+UI.Toggle(aimPage, "No recoil", RR.cfg.gun.noRecoil, function(v)
+    RR.cfg.gun.noRecoil = v
+    if not RR.gun.apply() then RR.notify("gun modules not loaded yet", "warn") end
+end)
+UI.Toggle(aimPage, "No spread", RR.cfg.gun.noSpread, function(v)
+    RR.cfg.gun.noSpread = v
+    if not RR.gun.apply() then RR.notify("gun modules not loaded yet", "warn") end
+end)
+UI.Toggle(aimPage, "Rapid fire", RR.cfg.gun.rapid, function(v)
+    RR.cfg.gun.rapid = v
+    if not RR.gun.apply() then RR.notify("gun modules not loaded yet", "warn") end
+end)
+UI.Slider(aimPage, "Fire interval", 0.01, 0.5, RR.cfg.gun.fireRate, 3, "s", function(v)
+    RR.cfg.gun.fireRate = v
+    if RR.cfg.gun.rapid then RR.gun.apply() end
+end)
+UI.Label(aimPage, "Fire interval is the cooldown the client checks per shot. "
+    .. "0.03 = ~33 shots/sec. Only the client gate is removed - the server still owns hit validation.")
+
+-- ============================================================================
 -- VISUALS PAGE
 -- ============================================================================
 local visPage = UI.pages.visuals

@@ -201,6 +201,47 @@ RR.cfg.misc.reExec = false
 RR.persist.setEnabled(false)
 if RR.persist.via ~= nil then error('disable did not clear') end
 
+-- gun: no recoil / no spread / rapid fire
+local gf, wcfg = __gunfeel, __weaponCfg
+print('gun modules -> ok=' .. tostring(RR.gun.ok))
+if not RR.gun.ok then error('gun module never bound to GunFeel') end
+
+RR.cfg.gun.noRecoil = false
+RR.cfg.gun.noSpread = false
+RR.cfg.gun.rapid = false
+RR.gun.apply()
+if gf.SPREAD_EASE ~= 0.9 then error('spread ease not restored') end
+local back = gf.recoilStep()
+if back.X == 0 and back.Y == 0 then error('recoilStep was left stubbed') end
+
+RR.cfg.gun.noRecoil = true
+RR.cfg.gun.noSpread = true
+RR.cfg.gun.rapid = true
+RR.cfg.gun.fireRate = 0.03
+RR.gun.apply()
+print('no recoil -> step=' .. tostring(gf.recoilStep()) .. ' ease=' .. tostring(gf.SPREAD_EASE)
+    .. ' off=' .. #gf.data().recoil.off)
+if gf.SPREAD_EASE ~= 0 then error('no spread did not zero SPREAD_EASE') end
+local step = gf.recoilStep()
+if step.X ~= 0 or step.Y ~= 0 then error('recoilStep still returns kick') end
+if #gf.data().recoil.off ~= 2 then error('recoil pattern not flattened') end
+if gf.data().recoil.bullet ~= 0 then error('bullet randomness not zeroed') end
+print('rapid fire -> cd=' .. tostring(wcfg.rc556_m1.rr.cd) .. ' rpm=' .. tostring(wcfg.rc556_m1.rpm))
+if math.abs(wcfg.rc556_m1.rr.cd - 0.03) > 1e-9 then error('fire interval not applied') end
+if math.abs(wcfg.rc556_m1.rpm - 2000) > 0.5 then error('rpm not synced to fire interval') end
+
+-- new weapon equipped later must also come up without recoil
+gf.setWeapon({ rr = { recoil = { off = { 1, 2, 3, 4 }, bullet = 0.5 } } })
+if #gf.data().recoil.off ~= 2 then error('setWeapon hook did not tame the new weapon') end
+
+RR.cfg.gun.rapid = false
+RR.cfg.gun.noRecoil = false
+RR.gun.apply()
+print('rapid off -> cd=' .. tostring(wcfg.rc556_m1.rr.cd))
+if math.abs(wcfg.rc556_m1.rr.cd - 60 / 660) > 1e-9 then error('original cadence not restored') end
+local restored = gf.data().recoil
+if #restored.off < 4 or restored.bullet ~= 0.5 then error('recoil table not restored') end
+
 RR_Destroy()
 __drainQueue(500)
 print('MOCK OK')

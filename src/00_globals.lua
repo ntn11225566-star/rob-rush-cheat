@@ -108,6 +108,12 @@ RR.cfg = {
         flySpeed = 70,
         freeze = false,
     },
+    gun = {
+        noRecoil = false,
+        noSpread = false,
+        rapid = false,
+        fireRate = 0.03,
+    },
     misc = {
         autoLoot = false,
         lootRadius = 14,

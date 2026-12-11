@@ -64,6 +64,7 @@ do
     V2.__add = function(a, b) return V2.new(a.X + b.X, a.Y + b.Y) end
     V2.__sub = function(a, b) return V2.new(a.X - b.X, a.Y - b.Y) end
     function V2.new(x, y) return setmetatable({ X = x or 0, Y = y or 0 }, V2) end
+    V2.zero = V2.new(0, 0)
     Vector2 = V2
 
     local CFrameMT = {}
@@ -208,7 +209,7 @@ do
         methods.FindFirstChild = function() return nil end
         methods.FindFirstChildWhichIsA = function() return nil end
         methods.FindFirstChildOfClass = function() return nil end
-        methods.WaitForChild = function() return nil end
+        methods.WaitForChild = function(_, n) return children[n] end
         methods.GetAttribute = function() return nil end
         methods.SetAttribute = noop
         methods.GetAttributes = function() return {} end
@@ -585,6 +586,41 @@ do
     local queued = nil
     queue_on_teleport = function(src) queued = tostring(src) end
     __queued = function() return queued end
+
+    -- fake RobRushWeapons tree: enough of GunFeel + Config to exercise the gun
+    -- module. mirrors the real shapes read in src/18_gun.lua.
+    local gunfeel = {
+        SPREAD_EASE = 0.9,
+        CAM = { fov = 60 },
+        _data = { recoil = { off = { 138, -1390, 294, -1070 }, bullet = 0.0003, cum = 0, attack = 0.05, delay = 0.16 } },
+        recoilCalls = 0,
+        kickCalls = 0,
+        pointCalls = 0,
+        bodyCalls = 0,
+    }
+    function gunfeel.data() return gunfeel._data end
+    function gunfeel.recoilStep() gunfeel.recoilCalls = gunfeel.recoilCalls + 1 return Vector2.new(5, 5) end
+    function gunfeel.kickShot() gunfeel.kickCalls = gunfeel.kickCalls + 1 end
+    function gunfeel.pointKick() gunfeel.pointCalls = gunfeel.pointCalls + 1 end
+    function gunfeel.bodyKick() gunfeel.bodyCalls = gunfeel.bodyCalls + 1 end
+    function gunfeel.setWeapon(w)
+        gunfeel._data = (w and w.rr) or gunfeel._data
+    end
+    local weaponCfg = {
+        rc556_m1 = { name = "RC 5.56 Mk1", rpm = 660, rr = { cd = 60 / 660, mag = 30, recoil = { off = { 138, -1390 } } } },
+        pistol = { name = "Pistol", rpm = 400, rr = { cd = 60 / 400, mag = 12, recoil = { off = { 1, 2 } } } },
+    }
+    local modules = { GunFeel = gunfeel, Config = weaponCfg }
+    local rsChildren = {}
+    local weaponsFolder = newInstance("Folder", "RobRushWeapons")
+    rsChildren.RobRushWeapons = weaponsFolder
+    rs.FindFirstChild = function(_, n) return rsChildren[n] end
+    rs.WaitForChild = function(_, n) return rsChildren[n] end
+    weaponsFolder.FindFirstChild = function(_, n) return modules[n] end
+    weaponsFolder.WaitForChild = function(_, n) return modules[n] end
+    require = function(node) return node end
+    __gunfeel = gunfeel
+    __weaponCfg = weaponCfg
 
     local queue = {}
     local function pushTask(fn, ...)
