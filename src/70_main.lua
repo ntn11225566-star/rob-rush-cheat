@@ -1,0 +1,294 @@
+-- ============================================================================
+-- MAIN — pages, wiring, lifecycle
+-- ============================================================================
+local UI = RR.UI
+
+-- fullbright -----------------------------------------------------------------
+local fbSaved = nil
+function RR.setFullbright(state)
+    if state then
+        if not fbSaved then
+            fbSaved = {
+                Brightness = Lighting.Brightness,
+                Ambient = Lighting.Ambient,
+                OutdoorAmbient = Lighting.OutdoorAmbient,
+                FogEnd = Lighting.FogEnd,
+                ClockTime = Lighting.ClockTime,
+            }
+        end
+        Lighting.Brightness = 3
+        Lighting.Ambient = Color3.new(1, 1, 1)
+        Lighting.OutdoorAmbient = Color3.new(1, 1, 1)
+        Lighting.FogEnd = 100000
+        Lighting.ClockTime = 14
+    elseif fbSaved then
+        Lighting.Brightness = fbSaved.Brightness
+        Lighting.Ambient = fbSaved.Ambient
+        Lighting.OutdoorAmbient = fbSaved.OutdoorAmbient
+        Lighting.FogEnd = fbSaved.FogEnd
+        Lighting.ClockTime = fbSaved.ClockTime
+        fbSaved = nil
+    end
+end
+
+-- ============================================================================
+-- AIMBOT PAGE
+-- ============================================================================
+local aimPage = UI.pages.aim
+UI.Section(aimPage, "targeting")
+UI.Toggle(aimPage, "Enable aimbot", RR.cfg.aim.enabled, function(v) RR.cfg.aim.enabled = v end)
+UI.Keybind(aimPage, "Aim key", RR.cfg.aim.key, function(k) RR.cfg.aim.key = k end)
+UI.Cycler(aimPage, "Hitbox", { "Head", "Torso", "Pelvis", "Random" }, RR.cfg.aim.part, function(v) RR.cfg.aim.part = v end)
+UI.Slider(aimPage, "FOV", 20, 600, RR.cfg.aim.fov, 0, "px", function(v) RR.cfg.aim.fov = v end)
+UI.Slider(aimPage, "Smoothing", 1, 30, RR.cfg.aim.smooth, 1, "", function(v) RR.cfg.aim.smooth = v end)
+UI.Slider(aimPage, "Max distance", 50, 1500, RR.cfg.aim.maxDist, 0, "m", function(v) RR.cfg.aim.maxDist = v end)
+UI.Toggle(aimPage, "Visible only", RR.cfg.aim.visible, function(v) RR.cfg.aim.visible = v end)
+UI.Toggle(aimPage, "Team check", RR.cfg.aim.teamCheck, function(v) RR.cfg.aim.teamCheck = v end)
+
+UI.Section(aimPage, "silent aim")
+UI.Toggle(aimPage, "Silent aim", RR.cfg.aim.silent, function(v)
+    RR.cfg.aim.silent = v
+    if v then RR.installHook() end
+end)
+UI.Slider(aimPage, "Silent FOV", 40, 900, RR.cfg.aim.silentFov, 0, "px", function(v) RR.cfg.aim.silentFov = v end)
+UI.Toggle(aimPage, "Wallbang (through walls)", RR.cfg.aim.wallbang, function(v) RR.cfg.aim.wallbang = v end)
+UI.Toggle(aimPage, "Sync aim remote", RR.cfg.aim.sendAim, function(v) RR.cfg.aim.sendAim = v end)
+
+UI.Section(aimPage, "automation")
+UI.Toggle(aimPage, "Auto fire", RR.cfg.aim.autoFire, function(v) RR.cfg.aim.autoFire = v end)
+UI.Slider(aimPage, "Fire delay", 0.03, 1, RR.cfg.aim.fireDelay, 2, "s", function(v) RR.cfg.aim.fireDelay = v end)
+UI.Toggle(aimPage, "Triggerbot", RR.cfg.aim.triggerbot, function(v) RR.cfg.aim.triggerbot = v end)
+UI.Slider(aimPage, "Trigger delay", 0.02, 0.5, RR.cfg.aim.triggerDelay, 2, "s", function(v) RR.cfg.aim.triggerDelay = v end)
+UI.Button(aimPage, "Test shot (instant)", function()
+    local ok, msg = RR.manualShot()
+    RR.notify(msg, ok and "ok" or "error")
+end)
+
+-- ============================================================================
+-- VISUALS PAGE
+-- ============================================================================
+local visPage = UI.pages.visuals
+UI.Section(visPage, "players")
+UI.Toggle(visPage, "Player ESP", RR.cfg.esp.players, function(v) RR.cfg.esp.players = v end)
+UI.Toggle(visPage, "Box", RR.cfg.esp.box, function(v) RR.cfg.esp.box = v end)
+UI.Toggle(visPage, "Name", RR.cfg.esp.name, function(v) RR.cfg.esp.name = v end)
+UI.Toggle(visPage, "Health bar", RR.cfg.esp.health, function(v) RR.cfg.esp.health = v end)
+UI.Toggle(visPage, "Distance", RR.cfg.esp.dist, function(v) RR.cfg.esp.dist = v end)
+UI.Toggle(visPage, "Role", RR.cfg.esp.role, function(v) RR.cfg.esp.role = v end)
+UI.Toggle(visPage, "Weapon", RR.cfg.esp.weapon, function(v) RR.cfg.esp.weapon = v end)
+UI.Toggle(visPage, "Tracer", RR.cfg.esp.tracer, function(v) RR.cfg.esp.tracer = v end)
+UI.Toggle(visPage, "Skeleton", RR.cfg.esp.skeleton, function(v) RR.cfg.esp.skeleton = v end)
+UI.Toggle(visPage, "Highlight", RR.cfg.esp.highlight, function(v) RR.cfg.esp.highlight = v end)
+
+UI.Section(visPage, "world")
+UI.Toggle(visPage, "Car ESP", RR.cfg.esp.cars, function(v) RR.cfg.esp.cars = v end)
+UI.Toggle(visPage, "Loot ESP", RR.cfg.esp.loot, function(v) RR.cfg.esp.loot = v end)
+UI.Toggle(visPage, "Prompt ESP", RR.cfg.esp.prompts, function(v) RR.cfg.esp.prompts = v end)
+UI.Toggle(visPage, "Crosshair", RR.cfg.esp.crosshair, function(v) RR.cfg.esp.crosshair = v end)
+UI.Toggle(visPage, "Fullbright", RR.cfg.esp.fullbright, function(v)
+    RR.cfg.esp.fullbright = v
+    RR.setFullbright(v)
+end)
+
+-- ============================================================================
+-- VEHICLE PAGE
+-- ============================================================================
+local vehPage = UI.pages.vehicle
+UI.Section(vehPage, "speed")
+UI.Toggle(vehPage, "Speed boost", RR.cfg.veh.speed, function(v) RR.cfg.veh.speed = v end)
+UI.Slider(vehPage, "Multiplier", 1, 6, RR.cfg.veh.mult, 1, "x", function(v) RR.cfg.veh.mult = v end)
+UI.Slider(vehPage, "Max speed", 50, 800, RR.cfg.veh.maxSpeed, 0, "", function(v) RR.cfg.veh.maxSpeed = v end)
+
+UI.Section(vehPage, "movement")
+UI.Toggle(vehPage, "Jump", RR.cfg.veh.jump, function(v) RR.cfg.veh.jump = v end)
+UI.Keybind(vehPage, "Jump key", RR.cfg.veh.jumpKey, function(k) RR.cfg.veh.jumpKey = k end)
+UI.Slider(vehPage, "Jump power", 20, 300, RR.cfg.veh.jumpPower, 0, "", function(v) RR.cfg.veh.jumpPower = v end)
+UI.Toggle(vehPage, "Fly", RR.cfg.veh.fly, function(v) RR.cfg.veh.fly = v end)
+UI.Slider(vehPage, "Fly speed", 20, 400, RR.cfg.veh.flySpeed, 0, "", function(v) RR.cfg.veh.flySpeed = v end)
+UI.Toggle(vehPage, "Auto flip", RR.cfg.veh.autoFlip, function(v) RR.cfg.veh.autoFlip = v end)
+
+UI.Section(vehPage, "damage")
+UI.Toggle(vehPage, "Ram damage spoof", RR.cfg.veh.ramDamage, function(v)
+    RR.cfg.veh.ramDamage = v
+    if v then RR.installHook() end
+end)
+UI.Slider(vehPage, "Ram multiplier", 2, 100, RR.cfg.veh.ramMult, 0, "x", function(v) RR.cfg.veh.ramMult = v end)
+UI.Button(vehPage, "Flip car now", function()
+    local ok, msg = RR.flipCar()
+    RR.notify(msg, ok and "ok" or "error")
+end)
+UI.Button(vehPage, "Boost car forward", function()
+    local ok, msg = RR.boostCar()
+    RR.notify(msg, ok and "ok" or "error")
+end)
+UI.Button(vehPage, "Ram nearest player", function()
+    local ok, msg = RR.ramNearest()
+    RR.notify(msg, ok and "ok" or "error")
+end)
+
+-- ============================================================================
+-- PLAYER PAGE
+-- ============================================================================
+local plyPage = UI.pages.player
+UI.Section(plyPage, "movement")
+UI.Toggle(plyPage, "Walk speed", RR.cfg.ply.walk, function(v) RR.cfg.ply.walk = v end)
+UI.Slider(plyPage, "Speed", 16, 200, RR.cfg.ply.walkSpeed, 0, "", function(v) RR.cfg.ply.walkSpeed = v end)
+UI.Toggle(plyPage, "Jump power", RR.cfg.ply.jump, function(v) RR.cfg.ply.jump = v end)
+UI.Slider(plyPage, "Jump", 50, 300, RR.cfg.ply.jumpPower, 0, "", function(v) RR.cfg.ply.jumpPower = v end)
+UI.Toggle(plyPage, "Infinite jump", RR.cfg.ply.infJump, function(v) RR.cfg.ply.infJump = v end)
+UI.Toggle(plyPage, "Noclip", RR.cfg.ply.noclip, function(v) RR.cfg.ply.noclip = v end)
+
+UI.Section(plyPage, "fly")
+UI.Toggle(plyPage, "Fly", RR.cfg.ply.fly, function(v) RR.cfg.ply.fly = v end)
+UI.Slider(plyPage, "Fly speed", 20, 300, RR.cfg.ply.flySpeed, 0, "", function(v) RR.cfg.ply.flySpeed = v end)
+UI.Toggle(plyPage, "Freeze", RR.cfg.ply.freeze, function(v) RR.cfg.ply.freeze = v end)
+
+UI.Section(plyPage, "teleport")
+UI.Button(plyPage, "Teleport to nearest car", function()
+    local ok, msg = RR.teleportToCar()
+    RR.notify(msg, ok and "ok" or "error")
+end)
+UI.Button(plyPage, "Teleport to safe spot (spawn)", function()
+    local ok, err = RR.teleportTo(Vector3.new(0, 20, 0))
+    RR.notify(ok and "teleported" or err, ok and "ok" or "error")
+end)
+
+-- ============================================================================
+-- PLAYERS PAGE
+-- ============================================================================
+local plrPage = UI.pages.players
+UI.Section(plrPage, "online players")
+local playerListHolder = Instance.new("Frame")
+playerListHolder.Size = UDim2.new(1, 0, 0, 0)
+playerListHolder.AutomaticSize = Enum.AutomaticSize.Y
+playerListHolder.BackgroundTransparency = 1
+playerListHolder.LayoutOrder = 999
+playerListHolder.Parent = plrPage
+local playerListLayout = Instance.new("UIListLayout")
+playerListLayout.Padding = UDim.new(0, 4)
+playerListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+playerListLayout.Parent = playerListHolder
+
+local function rebuildPlayerList()
+    for _, child in ipairs(playerListHolder:GetChildren()) do
+        if child:IsA("TextButton") then child:Destroy() end
+    end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LP then
+            local role = roleOf(plr) or "Civilian"
+            local btn = UI.Button(playerListHolder, plr.DisplayName .. "  [" .. role .. "]", function()
+                local ok, err = RR.teleportToPlayer(plr.Name)
+                RR.notify(ok and ("teleported to " .. plr.DisplayName) or err, ok and "ok" or "error")
+            end)
+            btn.Size = UDim2.new(1, 0, 0, 24)
+        end
+    end
+end
+
+Players.PlayerAdded:Connect(function() task.defer(rebuildPlayerList) end)
+Players.PlayerRemoving:Connect(function() task.defer(rebuildPlayerList) end)
+task.defer(rebuildPlayerList)
+
+-- ============================================================================
+-- EXPLOITS PAGE
+-- ============================================================================
+local expPage = UI.pages.exploits
+UI.Section(expPage, "loot")
+UI.Toggle(expPage, "Auto loot prompts", RR.cfg.misc.autoLoot, function(v) RR.cfg.misc.autoLoot = v end)
+UI.Slider(expPage, "Loot radius", 4, 40, RR.cfg.misc.lootRadius, 0, "m", function(v) RR.cfg.misc.lootRadius = v end)
+UI.Slider(expPage, "Loot delay", 0.1, 2, RR.cfg.misc.lootDelay, 2, "s", function(v) RR.cfg.misc.lootDelay = v end)
+UI.Toggle(expPage, "Any prompt (risky)", RR.cfg.misc.promptAll, function(v) RR.cfg.misc.promptAll = v end)
+
+UI.Section(expPage, "anti-cheat")
+UI.Button(expPage, "Destroy AC banner", function()
+    local ok = RR.hideACBanner()
+    RR.notify(ok and "banner destroyed" or "banner not found", ok and "ok" or "warn")
+end)
+UI.Label(expPage, "Strikes / stage are tracked on the watermark. Locked = server paused your actions.")
+
+UI.Section(expPage, "remote probes")
+UI.Label(expPage, "These are dev remotes no client script calls. Firing them is a coin flip - watch the console.")
+for _, probe in ipairs(RR.probeList) do
+    UI.Button(expPage, "Probe " .. probe.name, function()
+        RR.probe(probe.name)
+    end)
+end
+UI.Button(expPage, "Dump remote list to console", function()
+    RR.logRemotes()
+end)
+
+UI.Section(expPage, "remote spy")
+UI.Toggle(expPage, "Enable spy", false, function(v)
+    RR.setSpy(v)
+    if v then RR.attachSpyAll() end
+end)
+local spyConsole, spyAdd = UI.Console(expPage, 150)
+RR.spyConsole = spyAdd
+UI.Label(expPage, "Spy logs RemoteEvent traffic into the box above (client-bound events).")
+
+-- ============================================================================
+-- SETTINGS PAGE
+-- ============================================================================
+local setPage = UI.pages.misc
+UI.Section(setPage, "interface")
+UI.Toggle(setPage, "Watermark", RR.cfg.misc.watermark, function(v) RR.cfg.misc.watermark = v end)
+UI.Button(setPage, "Reopen UI", function()
+    if RR.window then RR.window.Visible = true end
+end)
+UI.Button(setPage, "Rejoin server", function()
+    pcall(function()
+        game:GetService("TeleportService"):Teleport(game.PlaceId, LP)
+    end)
+end)
+UI.Button(setPage, "Unload cheat", function()
+    if RR_Destroy then RR_Destroy() end
+end, COL_RED)
+UI.Label(setPage, "ROB RUSH cheat v" .. RR.version .. " - built for the current live place.")
+
+-- ============================================================================
+-- LIFECYCLE
+-- ============================================================================
+function RR_Destroy()
+    if not RR.alive then return end
+    RR.alive = false
+    pcall(RR.uninstallHook)
+    for _, c in ipairs(RR.connections) do
+        pcall(function() c:Disconnect() end)
+    end
+    RR.connections = {}
+    pcall(function() RR.setFullbright(false) end)
+    pcall(function()
+        if RR.car and RR.car.chassis then
+            local parts = RR.car.chassis.Parent
+        end
+    end)
+    pcall(function()
+        local function kill(obj)
+            if typeof(obj) == "table" then
+                for _, sub in pairs(obj) do kill(sub) end
+            elseif typeof(obj) == "userdata" then
+                pcall(function() obj:Remove() end)
+            end
+        end
+        kill(RR.espCache)
+        if RR.gui then RR.gui:Destroy() end
+    end)
+    GENV.RR = nil
+    GENV.RR_Destroy = nil
+    print("[RobRush] unloaded")
+end
+GENV.RR_Destroy = RR_Destroy
+
+-- startup toast --------------------------------------------------------------
+task.delay(0.4, function()
+    RR.notify("loaded - press INSERT to toggle", "ok")
+end)
+
+UIS.InputBegan:Connect(function(input, processed)
+    if processed then return end
+    if input.KeyCode == Enum.KeyCode.Insert then
+        if RR.window then RR.window.Visible = not RR.window.Visible end
+    elseif input.KeyCode == Enum.KeyCode.End then
+        if RR_Destroy then RR_Destroy() end
+    end
+end)

@@ -1,0 +1,83 @@
+import os, subprocess, sys
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+PROJ = os.path.dirname(ROOT)
+DIST = os.path.join(PROJ, "dist", "RobRush.lua")
+MOCK = os.path.join(ROOT, "mock.lua")
+OUT = os.path.join(ROOT, "combined.lua")
+LUAU = r"C:\Users\Rafi\AppData\Local\Temp\opencode\luau\luau\luau.exe"
+
+with open(MOCK, "r", encoding="utf-8") as f:
+    mock = f.read()
+with open(DIST, "r", encoding="utf-8") as f:
+    cheat = f.read()
+
+tail = """
+__drainQueue(4000)
+
+local function tick(n)
+    local fired = 0
+    for i = 1, n do
+        local hb = RunService.Heartbeat
+        local rs = RunService.RenderStepped
+        if hb and hb.__fire then hb.__fire(0.033) fired = fired + 1 end
+        if rs and rs.__fire then rs.__fire(0.033) fired = fired + 1 end
+        __drainQueue(400)
+    end
+    return fired
+end
+
+print('boot ticks: ' .. tick(3))
+
+-- turn everything on and tick again
+RR.cfg.esp.players = true
+RR.cfg.esp.box = true
+RR.cfg.esp.name = true
+RR.cfg.esp.health = true
+RR.cfg.esp.dist = true
+RR.cfg.esp.role = true
+RR.cfg.esp.weapon = true
+RR.cfg.esp.tracer = true
+RR.cfg.esp.skeleton = true
+RR.cfg.esp.highlight = true
+RR.cfg.esp.cars = true
+RR.cfg.esp.loot = true
+RR.cfg.esp.prompts = true
+RR.cfg.esp.fullbright = true
+RR.setFullbright(true)
+RR.cfg.aim.enabled = true
+RR.cfg.aim.silent = true
+RR.cfg.aim.triggerbot = true
+RR.cfg.aim.camera = true
+RR.cfg.veh.speed = true
+RR.cfg.veh.fly = false
+RR.cfg.ply.walk = true
+RR.cfg.ply.jump = true
+RR.cfg.ply.noclip = true
+RR.cfg.ply.fly = true
+RR.cfg.misc.autoLoot = true
+RR.cfg.misc.promptAll = false
+
+print('deep ticks: ' .. tick(5))
+print('manual shot -> ' .. tostring(select(2, RR.manualShot())))
+print('probe -> ' .. tostring(RR.probe('RRSetMoney')))
+print('tp -> ' .. tostring(select(2, RR.teleportTo(Vector3.new(0, 20, 0)))))
+print('flip -> ' .. tostring(select(2, RR.flipCar())))
+print('ram -> ' .. tostring(select(2, RR.ramNearest())))
+print('remotes -> ' .. tostring(#RR.logRemotes()))
+
+RR.cfg.ply.fly = false
+tick(2)
+
+RR_Destroy()
+__drainQueue(500)
+print('MOCK OK')
+"""
+
+with open(OUT, "w", encoding="utf-8", newline="\n") as f:
+    f.write(mock + "\n" + cheat + tail)
+
+r = subprocess.run([LUAU, OUT], capture_output=True, text=True, timeout=180)
+print(r.stdout.strip())
+print(r.stderr.strip())
+print("rc:", r.returncode)
