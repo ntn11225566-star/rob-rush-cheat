@@ -213,7 +213,7 @@ do
     game.HttpGet = function()
         tries = tries + 1
         if tries < 3 then error('place still loading') end
-        return string.rep('--', 120) .. string.char(10) .. 'LOADED = true'
+        return string.rep('--', 26000) .. string.char(10) .. 'LOADED = true'
     end
     local chunk = assert(savedLs(q), 'queued loader does not compile')
     local ran = pcall(chunk)
