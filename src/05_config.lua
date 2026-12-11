@@ -22,12 +22,22 @@ end
 -- shape check as well as typeof: the test harness fakes enums as plain tables.
 local function isEnumItem(v)
     if typeof(v) == "EnumItem" then return true end
-    return type(v) == "table" and type(v.Name) == "string" and type(v.EnumType) == "string"
+    if type(v) ~= "table" or type(v.Name) ~= "string" then return false end
+    local t = v.EnumType
+    return type(t) == "string" or (type(t) == "table" and type(t.Name) == "string")
+end
+
+-- EnumItem.EnumType is an Enum OBJECT in roblox, not a string. concatenating it
+-- throws "attempt to concatenate Enum with string" - always read .Name instead.
+local function enumTypeName(v)
+    local t = v.EnumType
+    if type(t) == "string" then return t end
+    return t and t.Name or "KeyCode"
 end
 
 local function pack(value)
     if isEnumItem(value) then
-        return "Enum:" .. value.EnumType .. ":" .. value.Name
+        return "Enum:" .. enumTypeName(value) .. ":" .. value.Name
     end
     return value
 end
@@ -76,7 +86,15 @@ local function flatten()
 end
 
 -- pristine snapshot, taken before anything can touch RR.cfg
+RR.config.flatten = flatten
 local defaults = HS:JSONEncode(flatten())
+
+-- current cfg as a json string, or nil. persist uses this so the loader and the
+-- config file can never disagree about enum encoding.
+function RR.config.encode()
+    local ok, json = pcall(function() return HS:JSONEncode(flatten()) end)
+    return ok and json or nil
+end
 
 function RR.config.save(slot, silent)
     if type(slot) == "boolean" then slot, silent = nil, slot end

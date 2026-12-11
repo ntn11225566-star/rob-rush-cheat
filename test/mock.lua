@@ -144,7 +144,10 @@ do
                         enumCache[key] = {
                             Name = name,
                             Value = 0,
-                            EnumType = cat,
+                            -- real roblox: EnumItem.EnumType is an Enum object,
+                            -- never a string. mirror that or the harness cannot
+                            -- catch a bad concatenation.
+                            EnumType = { Name = cat },
                         }
                     end
                     return enumCache[key]

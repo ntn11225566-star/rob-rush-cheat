@@ -26,30 +26,12 @@ function RR.persist.available()
 end
 
 local function buildLoader()
-    -- full snapshot of the live config; 00_globals on the other side boots from
-    -- it, so the new place comes up with the settings you already had.
-    local flat
-    if typeof(writefile) == "function" then
-        local ok, encoded = pcall(function()
-            local out = {}
-            for section, values in pairs(RR.cfg) do
-                if type(values) == "table" then
-                    local sec = {}
-                    for k, v in pairs(values) do
-                        sec[k] = typeof(v) == "EnumItem"
-                            and ("Enum:" .. v.EnumType.Name .. ":" .. v.Name)
-                            or v
-                    end
-                    out[section] = sec
-                end
-            end
-            return game:GetService("HttpService"):JSONEncode(out)
-        end)
-        if ok then flat = encoded end
-    end
+    -- one encoder for both paths (config file + loader), so the enum format can
+    -- never drift between what save() writes and what the loader writes.
+    local flat = RR.config.encode and RR.config.encode() or nil
 
     local lines = {}
-    if flat then
+    if flat and typeof(writefile) == "function" then
         lines[#lines + 1] = "pcall(writefile, " .. string.format("%q", RR.config.path)
             .. ", " .. string.format("%q", flat) .. ")"
     end
