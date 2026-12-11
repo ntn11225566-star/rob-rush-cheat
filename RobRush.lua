@@ -1143,13 +1143,14 @@ local function buildLoader()
         "if CFG and typeof(writefile) == 'function' then pcall(writefile, "
             .. q("%q", RR.config.path) .. ", CFG) end",
         "for _ = 1, 60 do",
-        "    local got, body = pcall(function() return game:HttpGet(URL) end)",
+        "    local bust = URL .. '?v=' .. tostring(os.time())",
+        "    local got, body = pcall(function() return game:HttpGet(bust, true) end)",
         "    local chunk = got and body or nil",
         "    if not chunk and typeof(request) == 'function' then",
-        "        local rok, res = pcall(function() return request({ Url = URL, Method = 'GET' }) end)",
+        "        local rok, res = pcall(function() return request({ Url = bust, Method = 'GET' }) end)",
         "        if rok and type(res) == 'table' then chunk = res.Body end",
         "    end",
-        "    if type(chunk) == 'string' and #chunk > 200 then",
+        "    if type(chunk) == 'string' and #chunk > 50000 then",
         "        local compile = loadstring or load",
         "        local fn = compile and compile(chunk) or nil",
         "        if fn then",
@@ -1191,7 +1192,7 @@ function RR.reload(reason)
         local compile = loadstring or load
         local ok, err = pcall(function()
             local chunk = game:HttpGet(url)
-            if type(chunk) ~= "string" or #chunk < 200 then
+            if type(chunk) ~= "string" or #chunk < 50000 then
                 error("hub fetch returned nothing")
             end
             local fn = compile(chunk)
