@@ -575,6 +575,9 @@ do
     listfiles = function() local out = {} for k in pairs(vfs) do out[#out + 1] = k end return out end
     TeleportService = teleport
     VirtualInputManager = vim
+    local queued = nil
+    queue_on_teleport = function(src) queued = tostring(src) end
+    __queued = function() return queued end
 
     local queue = {}
     local function pushTask(fn, ...)

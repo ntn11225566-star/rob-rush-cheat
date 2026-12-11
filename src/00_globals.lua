@@ -117,6 +117,8 @@ RR.cfg = {
         watermark = true,
         menuKey = Enum.KeyCode.Insert,
         panicKey = Enum.KeyCode.End,
+        reExec = true,
+        hubUrl = "https://raw.githubusercontent.com/ntn11225566-star/rob-rush-cheat/main/RobRush.lua",
     },
 }
 

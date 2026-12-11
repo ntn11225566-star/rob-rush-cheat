@@ -182,6 +182,19 @@ if RR.cfg.esp.rate ~= 55 then error('slot load failed') end
 
 print('config delete -> ' .. tostring(delfile and pcall(delfile, "RobRush.cfg.farm.json")))
 
+-- persist: loader must carry the live config and the hub url
+local q = __queued()
+print('persist queued -> ' .. tostring(q ~= nil) .. ' via=' .. tostring(RR.persist.via))
+if not q then error('queue_on_teleport was never armed') end
+if not q:find('RobRush.cfg.json', 1, true) then error('loader does not write config') end
+if not q:find(RR.cfg.misc.hubUrl, 1, true) then error('loader does not fetch the hub') end
+if not q:find('fov', 1, true) then error('loader snapshot is empty') end
+if q:find('RR.alive') then error('loader depends on the dead instance') end
+
+RR.cfg.misc.reExec = false
+RR.persist.setEnabled(false)
+if RR.persist.via ~= nil then error('disable did not clear') end
+
 RR_Destroy()
 __drainQueue(500)
 print('MOCK OK')

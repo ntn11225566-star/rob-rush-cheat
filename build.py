@@ -9,6 +9,7 @@ ORDER = [
     "05_config.lua",
     "10_ui.lua",
     "15_net.lua",
+    "16_persist.lua",
     "20_esp.lua",
     "30_combat.lua",
     "40_vehicle.lua",

@@ -125,6 +125,8 @@ RR.cfg = {
         watermark = true,
         menuKey = Enum.KeyCode.Insert,
         panicKey = Enum.KeyCode.End,
+        reExec = true,
+        hubUrl = "https://raw.githubusercontent.com/ntn11225566-star/rob-rush-cheat/main/RobRush.lua",
     },
 }
 
@@ -255,6 +257,165 @@ local function isACLocked()
 end
 RR.isACLocked = isACLocked
 
+-- ==== 05_config.lua ===========================================================
+-- ============================================================================
+-- CONFIG — persist RR.cfg so settings survive a rejoin
+-- ============================================================================
+-- Loaded before the UI builds (05 runs before 10), so every widget comes up on
+-- the saved value instead of being flipped afterwards. Load/Reset at runtime
+-- therefore apply on the next inject by design.
+RR.config = { path = "RobRush.cfg.json", slot = nil, lastError = nil }
+
+local HS = game:GetService("HttpService")
+local hasFS = (typeof(writefile) == "function") and (typeof(readfile) == "function")
+local canList = typeof(isfile) == "function"
+
+local function pathFor(slot)
+    if slot and slot ~= "" then
+        return "RobRush.cfg." .. slot:gsub("[^%w_%-]", "") .. ".json"
+    end
+    return RR.config.path
+end
+
+-- Enum items do not survive JSON. they go out as "Enum:KeyCode:F2" and come
+-- back through a whitelist lookup, so a hand-edited file cannot conjure junk.
+-- shape check as well as typeof: the test harness fakes enums as plain tables.
+local function isEnumItem(v)
+    if typeof(v) == "EnumItem" then return true end
+    return type(v) == "table" and type(v.Name) == "string" and type(v.EnumType) == "string"
+end
+
+local function pack(value)
+    if isEnumItem(value) then
+        return "Enum:" .. value.EnumType .. ":" .. value.Name
+    end
+    return value
+end
+
+local function unpackValue(value)
+    if type(value) == "string" then
+        local enumType, key = value:match("^Enum:(%w+):(%w+)$")
+        if enumType then
+            local ok, item = pcall(function() return Enum[enumType][key] end)
+            return (ok and item) or nil -- looked like an enum but was not one
+        end
+    end
+    return value
+end
+
+-- Walks the shape of the defaults, never the file. a stale config cannot add
+-- keys that no longer exist, and a wrong type is dropped instead of applied.
+-- enum items are tables under the hood, so they must be checked first or the
+-- walk will try to recurse into them.
+local function apply(dst, src)
+    for k, v in pairs(dst) do
+        if type(v) == "table" and not isEnumItem(v) then
+            if type(src[k]) == "table" then apply(v, src[k]) end
+        else
+            local incoming = src[k]
+            if incoming ~= nil and type(incoming) ~= "table" then
+                local converted = unpackValue(incoming)
+                if converted ~= nil and typeof(converted) == typeof(v) then
+                    dst[k] = converted
+                end
+            end
+        end
+    end
+end
+
+local function flatten()
+    local out = {}
+    for section, values in pairs(RR.cfg) do
+        if type(values) == "table" then
+            local flat = {}
+            for k, v in pairs(values) do flat[k] = pack(v) end
+            out[section] = flat
+        end
+    end
+    return out
+end
+
+-- pristine snapshot, taken before anything can touch RR.cfg
+local defaults = HS:JSONEncode(flatten())
+
+function RR.config.save(slot, silent)
+    if type(slot) == "boolean" then slot, silent = nil, slot end
+    if not hasFS then
+        if not silent then RR.notify("executor has no file access - cannot save", "warn") end
+        return false
+    end
+    local ok, json = pcall(function() return HS:JSONEncode(flatten()) end)
+    if not ok then
+        RR.config.lastError = tostring(json)
+        if not silent then RR.notify("could not encode config", "error") end
+        return false
+    end
+    local file = pathFor(slot)
+    local wrote, err = pcall(writefile, file, json)
+    if not wrote then RR.config.lastError = tostring(err) end
+    if not silent then
+        RR.notify(wrote and ("saved " .. file) or ("save failed: " .. tostring(err)),
+            wrote and "ok" or "error")
+    end
+    return wrote
+end
+
+function RR.config.load(slot, silent)
+    if type(slot) == "boolean" then slot, silent = nil, slot end
+    if not hasFS then
+        if not silent then RR.notify("executor has no file access - cannot load", "warn") end
+        return false
+    end
+    local file = pathFor(slot)
+    if canList then
+        local present = pcall(isfile, file)
+        if not present then return false end
+    end
+    local ok, raw = pcall(readfile, file)
+    if not ok or type(raw) ~= "string" or #raw == 0 then return false end
+    local decodedOk, data = pcall(function() return HS:JSONDecode(raw) end)
+    if not decodedOk or type(data) ~= "table" then
+        RR.config.lastError = tostring(data)
+        if not silent then RR.notify("config file is corrupt", "error") end
+        return false
+    end
+    apply(RR.cfg, data)
+    RR.config.loaded = true
+    if not silent then RR.notify("loaded " .. file .. " - applies on next inject", "ok") end
+    return true
+end
+
+function RR.config.reset()
+    local ok, data = pcall(function() return HS:JSONDecode(defaults) end)
+    if not ok or type(data) ~= "table" then return false end
+    apply(RR.cfg, data)
+    RR.notify("defaults restored - applies on next inject", "ok")
+    return true
+end
+
+function RR.config.hasFile(slot)
+    if not hasFS then return false end
+    local file = pathFor((type(slot) == "string" and slot) or nil)
+    if canList then
+        local ok, exists = pcall(isfile, file)
+        return ok and exists == true
+    end
+    return pcall(readfile, file)
+end
+
+function RR.config.slots()
+    if not hasFS or typeof(listfiles) ~= "function" then return {} end
+    local ok, files = pcall(listfiles)
+    if not ok or type(files) ~= "table" then return {} end
+    local out = {}
+    for _, f in ipairs(files) do
+        local slot = tostring(f):match("RobRush%.cfg%.(%w+)%.json$")
+        if slot then out[#out + 1] = slot end
+    end
+    return out
+end
+
+pcall(function() RR.config.load(nil, true) end)
 -- ==== 10_ui.lua ===============================================================
 -- ============================================================================
 -- UI — Rayfield Gen2 backend
@@ -424,14 +585,15 @@ function RR.setMenuKey(key)
     end)
 end
 
--- gen2 stores its settings on disk, so a key picked last session comes back as
--- the window is built. only override it when it is still the factory K.
+-- key resolution order: our config file > gen2's own saved key > default.
 do
     local saved = nil
     if window then
         pcall(function() saved = window.settings and window.settings.toggleKeybind end)
     end
-    if saved and saved ~= Enum.KeyCode.K and saved ~= Enum.KeyCode.Unknown then
+    if RR.config.loaded then
+        RR.setMenuKey(RR.cfg.misc.menuKey) -- config file is the source of truth
+    elseif saved and saved ~= Enum.KeyCode.K and saved ~= Enum.KeyCode.Unknown then
         RR.cfg.misc.menuKey = saved
     else
         RR.setMenuKey(RR.cfg.misc.menuKey)
@@ -801,6 +963,85 @@ function RR.track(conn)
     return conn
 end
 
+-- ==== 16_persist.lua ==========================================================
+-- ============================================================================
+-- PERSIST - re-execute the hub after a teleport (Looty Sands <-> Looty Bay)
+-- ============================================================================
+-- A place change kills this VM, so nothing in memory survives. Executors give
+-- us queue_on_teleport: text handed to the executor that runs in the new game.
+-- The loader below writes the live config to disk, drops the stale instance
+-- (getgenv survives teleports on most executors) and re-executes the hub.
+RR.persist = { via = nil }
+
+local function findQueue()
+    local candidates = {
+        { name = "queue_on_teleport", fn = typeof(queue_on_teleport) == "function" and queue_on_teleport },
+        { name = "queueonteleport", fn = typeof(queueonteleport) == "function" and queueonteleport },
+        { name = "syn.queue_on_teleport", fn = typeof(syn) == "table" and typeof(syn.queue_on_teleport) == "function" and syn.queue_on_teleport },
+        { name = "fluxus.queue_on_teleport", fn = typeof(fluxus) == "table" and typeof(fluxus.queue_on_teleport) == "function" and fluxus.queue_on_teleport },
+        { name = "genv.queue_on_teleport", fn = type(GENV.queue_on_teleport) == "function" and GENV.queue_on_teleport },
+    }
+    for _, c in ipairs(candidates) do
+        if c.fn then return c.fn, c.name end
+    end
+    return nil, nil
+end
+
+function RR.persist.available()
+    return (findQueue()) ~= nil
+end
+
+local function buildLoader()
+    -- full snapshot of the live config; 00_globals on the other side boots from
+    -- it, so the new place comes up with the settings you already had.
+    local flat
+    if typeof(writefile) == "function" then
+        local ok, encoded = pcall(function()
+            local out = {}
+            for section, values in pairs(RR.cfg) do
+                if type(values) == "table" then
+                    local sec = {}
+                    for k, v in pairs(values) do
+                        sec[k] = typeof(v) == "EnumItem"
+                            and ("Enum:" .. v.EnumType.Name .. ":" .. v.Name)
+                            or v
+                    end
+                    out[section] = sec
+                end
+            end
+            return game:GetService("HttpService"):JSONEncode(out)
+        end)
+        if ok then flat = encoded end
+    end
+
+    local lines = {}
+    if flat then
+        lines[#lines + 1] = "pcall(writefile, " .. string.format("%q", RR.config.path)
+            .. ", " .. string.format("%q", flat) .. ")"
+    end
+    lines[#lines + 1] = "loadstring(game:HttpGet(" .. string.format("%q", RR.cfg.misc.hubUrl) .. "))()"
+    return table.concat(lines, "\n")
+end
+
+function RR.persist.apply()
+    local queue, name = findQueue()
+    if not queue then RR.persist.via = nil return false end
+    local ok = pcall(queue, buildLoader())
+    RR.persist.via = ok and name or nil
+    return ok
+end
+
+function RR.persist.setEnabled(state)
+    RR.cfg.misc.reExec = state == true
+    if not RR.cfg.misc.reExec then RR.persist.via = nil return false end
+    return RR.persist.apply()
+end
+
+-- Arm at inject. queue_on_teleport is per-executor: some persist it for every
+-- teleport, some fire it once, so the Rejoin/teleport paths re-arm too.
+if RR.cfg.misc.reExec then
+    RR.persist.apply()
+end
 -- ==== 20_esp.lua ==============================================================
 -- ============================================================================
 -- ESP
@@ -2837,6 +3078,7 @@ UI.Button(setPage, "Reopen UI", function()
     RR.showUI()
 end)
 UI.Button(setPage, "Rejoin server", function()
+    RR.persist.apply() -- some executors drop the queue between teleports
     pcall(function()
         game:GetService("TeleportService"):Teleport(game.PlaceId, LP)
     end)
@@ -2845,6 +3087,38 @@ UI.Button(setPage, "Unload cheat", function()
     if RR_Destroy then RR_Destroy() end
 end, COL_RED)
 UI.Label(setPage, "ROB RUSH cheat v" .. RR.version .. " - built for the current live place.")
+
+UI.Section(setPage, "config (survives rejoin)")
+UI.Button(setPage, "Save config", function()
+    RR.config.save()
+end)
+UI.Button(setPage, "Load saved config", function()
+    RR.config.load(nil)
+end)
+UI.Button(setPage, "Reset to defaults", function()
+    RR.config.reset()
+end)
+for _, slot in ipairs(RR.config.slots()) do
+    UI.Button(setPage, "Load slot: " .. slot, function()
+        RR.config.load(slot)
+    end)
+end
+UI.Label(setPage, "file: " .. RR.config.path .. " (auto-loaded every inject). "
+    .. (RR.config.slots()[1] and "slot files found too." or "no slot files."))
+
+UI.Section(setPage, "auto re-execute (survives teleport)")
+UI.Toggle(setPage, "Re-execute after teleport", RR.cfg.misc.reExec, function(v)
+    local ok = RR.persist.setEnabled(v)
+    if v and not ok then
+        RR.notify("executor has no queue_on_teleport - cannot re-exec on teleport", "warn")
+    end
+end)
+UI.Button(setPage, "Re-arm now", function()
+    local ok = RR.persist.apply()
+    RR.notify(ok and ("armed via " .. tostring(RR.persist.via)) or "no queue_on_teleport support", ok and "ok" or "error")
+end)
+UI.Label(setPage, (RR.persist.available() and ("executor: " .. tostring(RR.persist.via or "idle")) or "executor: no queue_on_teleport")
+    .. " - the loader saves your config, so settings land in the next place too.")
 
 -- ============================================================================
 -- LIFECYCLE

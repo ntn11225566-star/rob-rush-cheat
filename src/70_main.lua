@@ -266,6 +266,7 @@ UI.Button(setPage, "Reopen UI", function()
     RR.showUI()
 end)
 UI.Button(setPage, "Rejoin server", function()
+    RR.persist.apply() -- some executors drop the queue between teleports
     pcall(function()
         game:GetService("TeleportService"):Teleport(game.PlaceId, LP)
     end)
@@ -292,6 +293,20 @@ for _, slot in ipairs(RR.config.slots()) do
 end
 UI.Label(setPage, "file: " .. RR.config.path .. " (auto-loaded every inject). "
     .. (RR.config.slots()[1] and "slot files found too." or "no slot files."))
+
+UI.Section(setPage, "auto re-execute (survives teleport)")
+UI.Toggle(setPage, "Re-execute after teleport", RR.cfg.misc.reExec, function(v)
+    local ok = RR.persist.setEnabled(v)
+    if v and not ok then
+        RR.notify("executor has no queue_on_teleport - cannot re-exec on teleport", "warn")
+    end
+end)
+UI.Button(setPage, "Re-arm now", function()
+    local ok = RR.persist.apply()
+    RR.notify(ok and ("armed via " .. tostring(RR.persist.via)) or "no queue_on_teleport support", ok and "ok" or "error")
+end)
+UI.Label(setPage, (RR.persist.available() and ("executor: " .. tostring(RR.persist.via or "idle")) or "executor: no queue_on_teleport")
+    .. " - the loader saves your config, so settings land in the next place too.")
 
 -- ============================================================================
 -- LIFECYCLE
