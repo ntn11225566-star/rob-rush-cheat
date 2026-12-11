@@ -39,6 +39,12 @@ Player ESP (box, name, health bar, distance, role, weapon, tracer, skeleton, hig
 car ESP (label from the `CarKey` attribute + `CarData`), loot ESP, proximity-prompt ESP,
 crosshair, FOV circle, fullbright.
 
+The player ESP is colour-coded: **white** while real geometry sits between you and them,
+**green** the instant you have line of sight. *Wall check* toggles it. Every character is
+excluded from the ray filter, so another player standing in front of your target does not
+count as cover — only the map does. Checks are staggered, one per player per 150 ms, and
+only run for players already on screen.
+
 ### Vehicle
 Speed multiplier with hard cap, jump key, fly (camera-relative), auto-flip,
 ram-damage spoof (multiplies the `chassisVelocity` handed to `CarAction:FireServer("hit", ...)`),

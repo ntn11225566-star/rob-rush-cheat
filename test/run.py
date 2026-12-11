@@ -98,6 +98,26 @@ print('dropdown wired -> cfg.aim.part=' .. tostring(RR.cfg.aim.part))
 RR.notify('notify test', 'ok')
 print('notify called -> ' .. tostring(C.Notify))
 
+-- wall check: white when hidden, green when visible
+RR.cfg.esp.players = true
+RR.cfg.esp.visCheck = true
+RR.cfg.esp.box = true
+MockWall = false
+tick(3)
+local oc = RR.espCache.players[OtherPlayer]
+print('seen open -> ' .. tostring(oc and oc.seen))
+if oc and oc.box and oc.box.Color then
+    print(string.format('open box R=%.2f G=%.2f', oc.box.Color.R, oc.box.Color.G))
+end
+MockWall = true
+if oc then oc.visAt = nil end
+tick(3)
+print('seen walled -> ' .. tostring(oc and oc.seen))
+if oc and oc.box and oc.box.Color then
+    print(string.format('walled box R=%.2f G=%.2f', oc.box.Color.R, oc.box.Color.G))
+end
+MockWall = false
+
 RR.cfg.ply.fly = false
 tick(2)
 

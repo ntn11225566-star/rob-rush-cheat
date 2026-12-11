@@ -77,6 +77,7 @@ RR.cfg = {
         prompts = false,
         crosshair = true,
         fullbright = false,
+        visCheck = true,
         fov = 70,
         clock = -1,
     },

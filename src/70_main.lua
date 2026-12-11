@@ -70,6 +70,7 @@ end)
 local visPage = UI.pages.visuals
 UI.Section(visPage, "players")
 UI.Toggle(visPage, "Player ESP", RR.cfg.esp.players, function(v) RR.cfg.esp.players = v end)
+UI.Toggle(visPage, "Wall check (white / green)", RR.cfg.esp.visCheck, function(v) RR.cfg.esp.visCheck = v end)
 UI.Toggle(visPage, "Box", RR.cfg.esp.box, function(v) RR.cfg.esp.box = v end)
 UI.Toggle(visPage, "Name", RR.cfg.esp.name, function(v) RR.cfg.esp.name = v end)
 UI.Toggle(visPage, "Health bar", RR.cfg.esp.health, function(v) RR.cfg.esp.health = v end)

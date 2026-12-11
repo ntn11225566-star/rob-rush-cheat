@@ -187,8 +187,14 @@ do
         local methods = {}
         local mt = {}
 
+        methods.IsDescendantOf = function() return false end
+        methods.IsAncestorOf = function() return false end
         methods.IsA = function(_, cls)
-            return cls == class or cls == "Instance"
+            if cls == class or cls == "Instance" then return true end
+            if cls == "BasePart" and (class == "Part" or class == "MeshPart" or class == "WedgePart" or class == "Seat" or class == "VehicleSeat") then
+                return true
+            end
+            return false
         end
         methods.GetChildren = function() return {} end
         methods.GetDescendants = function() return {} end
@@ -328,10 +334,32 @@ do
         return lpIndex(t, k)
     end
 
+    -- stable enemy with a real character so esp + wall check have something to do
+    local otherChar = newInstance("Model", "OtherChar")
+    local otherHead = newInstance("Part", "Head")
+    local otherTorso = newInstance("Part", "UpperTorso")
+    local otherHrp = newInstance("Part", "HumanoidRootPart")
+    local otherHum = newInstance("Humanoid", "Humanoid")
+    otherChar.FindFirstChild = function(_, n)
+        if n == "Head" then return otherHead end
+        if n == "UpperTorso" then return otherTorso end
+        if n == "HumanoidRootPart" then return otherHrp end
+        return nil
+    end
+    otherChar.FindFirstChildOfClass = function(_, c)
+        if c == "Humanoid" then return otherHum end
+        return nil
+    end
+    local otherPlayer = newInstance("Player", "Other")
+    otherPlayer.DisplayName = "Other"
+    otherPlayer.Character = otherChar
+    OtherPlayer = otherPlayer
+    OtherChar = otherChar
+
     local players = newInstance("Players", "Players")
     players.LocalPlayer = LP
     players.GetPlayers = function()
-        return { LP, newInstance("Player", "Other") }
+        return { LP, otherPlayer }
     end
     players.GetPlayerFromCharacter = function(_, c) return c == char and LP or nil end
     players.PlayerAdded = newSignal()
@@ -349,7 +377,7 @@ do
 
     local workspaceStub = newInstance("Workspace", "Workspace")
     workspaceStub.CurrentCamera = camera
-    workspaceStub.Raycast = function() return nil end
+    workspaceStub.Raycast = function() if MockWall then return { Instance = newInstance("Part", "Wall") } end return nil end
     workspaceStub.Gravity = 196
     workspace = workspaceStub
     Workspace = workspaceStub

@@ -113,6 +113,72 @@ function RR.isVisible(part, origin)
     return res.Instance:IsDescendantOf(part.Parent)
 end
 
+-- wall check -----------------------------------------------------------------
+-- one raycast can't tell "behind a wall" from "behind another player", so every
+-- character is excluded from the filter. whatever the ray still hits is world
+-- geometry, and that is the only thing that counts as a wall.
+local VIS_HIDDEN = Color3.fromRGB(240, 240, 240)
+local VIS_SEEN = Color3.fromRGB(90, 220, 130)
+local VIS_INTERVAL = 0.15
+
+local visFilter = RaycastParams.new()
+pcall(function()
+    visFilter.FilterType = Enum.RaycastFilterType.Exclude
+end)
+visFilter.IgnoreWater = true
+local visFilterAt = 0
+
+local function refreshVisFilter()
+    local now = os.clock()
+    if now - visFilterAt < 0.5 then return end
+    visFilterAt = now
+    local list = {}
+    local char = LP.Character
+    if char then list[#list + 1] = char end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LP then
+            local c = plr.Character
+            if c then list[#list + 1] = c end
+        end
+    end
+    if RR.findMyCar then
+        local ok, car = pcall(RR.findMyCar)
+        if ok and car and car.chassis and car.chassis.Parent then
+            list[#list + 1] = car.chassis.Parent
+        end
+    end
+    pcall(function() visFilter.FilterDescendantsInstances = list end)
+end
+
+local function seenThroughWorld(char, cache)
+    local now = os.clock()
+    if not cache.visAt then
+        -- stagger so 30 players don't all raycast on the same frame
+        cache.visAt = now - math.random() * VIS_INTERVAL
+    end
+    if now - cache.visAt < VIS_INTERVAL and cache.vis ~= nil then
+        return cache.vis
+    end
+    cache.visAt = now
+    refreshVisFilter()
+    local cam = workspace.CurrentCamera
+    if not cam then return true end
+    local camPos = cam.CFrame.Position
+    local ok, seen = pcall(function()
+        for _, name in ipairs({ "Head", "UpperTorso", "Torso", "HumanoidRootPart" }) do
+            local part = char:FindFirstChild(name)
+            if part and part:IsA("BasePart") then
+                local res = workspace:Raycast(camPos, part.Position - camPos, visFilter)
+                if not res then return true end
+            end
+        end
+        return false
+    end)
+    if not ok then return true end
+    cache.vis = seen
+    return seen
+end
+
 -- drawing helpers ------------------------------------------------------------
 local function drawBox(cache, key, minX, minY, maxX, maxY, color, thickness)
     local box = ensureSquare(cache, key)
@@ -268,14 +334,13 @@ local function updatePlayerESP(plr)
     end
 
     local roleText, roleColor = getRoleName(plr)
-    local color = roleColor or Color3.fromRGB(240, 240, 240)
-
-    local visible = true
-    if RR.cfg.aim.visible and hrp then
-        visible = RR.isVisible(hrp, workspace.CurrentCamera.CFrame.Position)
-    end
-    if not visible then
-        color = Color3.fromRGB(color.R * 0.55 + 0.2, color.G * 0.55 + 0.2, color.B * 0.55 + 0.2)
+    local color = VIS_HIDDEN
+    local seen = true
+    if RR.cfg.esp.visCheck then
+        seen = seenThroughWorld(char, cache)
+        color = seen and VIS_SEEN or VIS_HIDDEN
+    else
+        color = roleColor or VIS_HIDDEN
     end
 
     if RR.cfg.esp.box then
@@ -410,8 +475,10 @@ local function updatePlayerESP(plr)
     end
 
     pcall(function()
-        setHighlight(char, RR.cfg.esp.highlight, roleColor or ACCENT, roleColor or Color3.new(1, 1, 1))
+        local fill = RR.cfg.esp.visCheck and color or (roleColor or ACCENT)
+        setHighlight(char, RR.cfg.esp.highlight, fill, color)
     end)
+    cache.seen = seen
 end
 
 -- car esp -------------------------------------------------------------------
