@@ -199,6 +199,30 @@ if not q:find('RobRush.cfg.json', 1, true) then error('loader does not write con
 if not q:find(RR.cfg.misc.hubUrl, 1, true) then error('loader does not fetch the hub') end
 if not q:find('fov', 1, true) then error('loader snapshot is empty') end
 if q:find('RR.alive') then error('loader depends on the dead instance') end
+-- the queued chunk runs in the NEXT game where the file api may not exist.
+-- an unguarded pcall(writefile, ...) there is "attempt to call a nil value" on line 1.
+if not q:find('if CFG and typeof(writefile)', 1, true) then
+    error('loader writes the config without a typeof guard - dies in the new game')
+end
+-- and it must actually run. simulate the empty environment: no writefile,
+-- HttpGet fails once, then the hub source arrives.
+do
+    local savedWrite, savedGet, savedLs = writefile, game.HttpGet, loadstring
+    writefile = nil
+    local tries = 0
+    game.HttpGet = function()
+        tries = tries + 1
+        if tries < 3 then error('place still loading') end
+        return string.rep('--', 120) .. string.char(10) .. 'LOADED = true'
+    end
+    local chunk = assert(savedLs(q), 'queued loader does not compile')
+    local ran = pcall(chunk)
+    game.HttpGet, writefile, loadstring = savedGet, savedWrite, savedLs
+    if not ran then error('queued loader errored in an empty environment') end
+    if not LOADED then error('queued loader never reached the hub') end
+    LOADED = nil
+    print('loader in empty env -> ok after ' .. tries .. ' fetches')
+end
 
 RR.cfg.misc.reExec = false
 RR.persist.setEnabled(false)

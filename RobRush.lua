@@ -1124,17 +1124,36 @@ function RR.persist.available()
     return (findQueue()) ~= nil
 end
 
+-- The queued chunk is compiled and run by the executor in the NEXT game, where
+-- the environment can be emptier than the one we armed in: a bare
+-- "pcall(writefile, ...)" then dies with "attempt to call a nil value" on line 1
+-- (writefile is not a global there) and the hub never reloads. So the loader has
+-- to be nil-safe, retry the fetch while the new place is still loading, and
+-- never reference a file api or HttpGet without a typeof guard.
 local function buildLoader()
     -- one encoder for both paths (config file + loader), so the enum format can
     -- never drift between what save() writes and what the loader writes.
     local flat = RR.config.encode and RR.config.encode() or nil
+    local q = string.format
 
-    local lines = {}
-    if flat and typeof(writefile) == "function" then
-        lines[#lines + 1] = "pcall(writefile, " .. string.format("%q", RR.config.path)
-            .. ", " .. string.format("%q", flat) .. ")"
-    end
-    lines[#lines + 1] = "loadstring(game:HttpGet(" .. string.format("%q", RR.cfg.misc.hubUrl) .. "))()"
+    local lines = {
+        "local URL = " .. q("%q", RR.cfg.misc.hubUrl),
+        "local CFG = " .. (flat and q("%q", flat) or "nil"),
+        "if CFG and typeof(writefile) == 'function' then pcall(writefile, "
+            .. q("%q", RR.config.path) .. ", CFG) end",
+        "for _ = 1, 60 do",
+        "    local ok, chunk = pcall(function() return game:HttpGet(URL) end)",
+        "    if ok and type(chunk) == 'string' and #chunk > 200 then",
+        "        local fn = loadstring and loadstring(chunk) or nil",
+        "        if fn then",
+        "            local ran = pcall(fn)",
+        "            if ran then return end",
+        "        end",
+        "    end",
+        "    pcall(function() task.wait(0.5) end)",
+        "end",
+        "warn('[RobRush] teleport reload gave up after 30s')",
+    }
     return table.concat(lines, "\n")
 end
 
