@@ -6,6 +6,7 @@ DIST = os.path.join(ROOT, "dist")
 
 ORDER = [
     "00_globals.lua",
+    "05_config.lua",
     "10_ui.lua",
     "15_net.lua",
     "20_esp.lua",

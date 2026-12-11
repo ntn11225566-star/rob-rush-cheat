@@ -275,6 +275,24 @@ UI.Button(setPage, "Unload cheat", function()
 end, COL_RED)
 UI.Label(setPage, "ROB RUSH cheat v" .. RR.version .. " - built for the current live place.")
 
+UI.Section(setPage, "config (survives rejoin)")
+UI.Button(setPage, "Save config", function()
+    RR.config.save()
+end)
+UI.Button(setPage, "Load saved config", function()
+    RR.config.load(nil)
+end)
+UI.Button(setPage, "Reset to defaults", function()
+    RR.config.reset()
+end)
+for _, slot in ipairs(RR.config.slots()) do
+    UI.Button(setPage, "Load slot: " .. slot, function()
+        RR.config.load(slot)
+    end)
+end
+UI.Label(setPage, "file: " .. RR.config.path .. " (auto-loaded every inject). "
+    .. (RR.config.slots()[1] and "slot files found too." or "no slot files."))
+
 -- ============================================================================
 -- LIFECYCLE
 -- ============================================================================

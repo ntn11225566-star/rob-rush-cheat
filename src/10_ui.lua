@@ -166,14 +166,15 @@ function RR.setMenuKey(key)
     end)
 end
 
--- gen2 stores its settings on disk, so a key picked last session comes back as
--- the window is built. only override it when it is still the factory K.
+-- key resolution order: our config file > gen2's own saved key > default.
 do
     local saved = nil
     if window then
         pcall(function() saved = window.settings and window.settings.toggleKeybind end)
     end
-    if saved and saved ~= Enum.KeyCode.K and saved ~= Enum.KeyCode.Unknown then
+    if RR.config.loaded then
+        RR.setMenuKey(RR.cfg.misc.menuKey) -- config file is the source of truth
+    elseif saved and saved ~= Enum.KeyCode.K and saved ~= Enum.KeyCode.Unknown then
         RR.cfg.misc.menuKey = saved
     else
         RR.setMenuKey(RR.cfg.misc.menuKey)
