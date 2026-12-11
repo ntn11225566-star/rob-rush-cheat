@@ -56,18 +56,22 @@ end
 -- Rebuild the hub in place: drop the old instance, fetch ourselves again. The
 -- widgets read RR.cfg when they are created, so this is the only way a loaded
 -- config shows up without the player rejoining.
+-- order matters: fetch+compile BEFORE destroying, so a dead url leaves the
+-- running hub intact instead of killing the cheat on a failed reload.
 function RR.reload(reason)
-    RR.notify(reason or "reloading", "ok")
     task.defer(function()
         local url = RR.cfg.misc.hubUrl
-        if RR_Destroy then pcall(RR_Destroy) end
         local ok, err = pcall(function()
-            local chunk = game:HttpGet(url)
-            local fn = loadstring(chunk)
+            local fn = loadstring(game:HttpGet(url))
             if not fn then error("could not compile hub") end
+            RR.notify(reason or "reloading", "ok")
+            if RR_Destroy then pcall(RR_Destroy) end
             fn()
         end)
-        if not ok then warn("[RobRush] reload failed: " .. tostring(err)) end
+        if not ok then
+            warn("[RobRush] reload failed: " .. tostring(err))
+            RR.notify("reload failed - hub left running", "error")
+        end
     end)
 end
 

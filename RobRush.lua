@@ -295,6 +295,10 @@ local ifile = typeof(isfile) == "function" and isfile or ENV.isfile
 local dfile = typeof(delfile) == "function" and delfile or ENV.delfile
 local lfiles = typeof(listfiles) == "function" and listfiles or ENV.listfiles
 
+-- resolved handles, so callers (diagnose UI) use the same source the config
+-- module picked instead of the bare globals, which some executors leave empty.
+RR.config.io = { write = wfile, read = rfile, isfile = ifile, delfile = dfile, listfiles = lfiles }
+
 RR.config.hasFS = hasFS
 
 local function cleanSlot(slot)
@@ -404,6 +408,15 @@ function RR.config.save(slot, silent)
     end
     local file = pathFor(slot)
     local wrote, err = pcall(wfile, file, json)
+    -- some executors accept writefile and silently drop the bytes. read it back
+    -- so a "saved" toast never lies.
+    if wrote and typeof(rfile) == "function" then
+        local okBack, back = pcall(rfile, file)
+        if not okBack or back ~= json then
+            wrote = false
+            err = "write did not persist (" .. tostring(okBack and "content mismatch" or back) .. ")"
+        end
+    end
     if not wrote then RR.config.lastError = tostring(err) end
     if wrote then RR.config.slot = cleanSlot(slot) end
     if not silent then
@@ -421,8 +434,8 @@ function RR.config.load(slot, silent)
     end
     local file = pathFor(slot)
     if canList then
-        local present = pcall(ifile, file)
-        if not present then
+        local ok, present = pcall(ifile, file)
+        if not ok or present ~= true then
             if not silent then RR.notify("no config at " .. file, "warn") end
             return false
         end
@@ -1142,18 +1155,22 @@ end
 -- Rebuild the hub in place: drop the old instance, fetch ourselves again. The
 -- widgets read RR.cfg when they are created, so this is the only way a loaded
 -- config shows up without the player rejoining.
+-- order matters: fetch+compile BEFORE destroying, so a dead url leaves the
+-- running hub intact instead of killing the cheat on a failed reload.
 function RR.reload(reason)
-    RR.notify(reason or "reloading", "ok")
     task.defer(function()
         local url = RR.cfg.misc.hubUrl
-        if RR_Destroy then pcall(RR_Destroy) end
         local ok, err = pcall(function()
-            local chunk = game:HttpGet(url)
-            local fn = loadstring(chunk)
+            local fn = loadstring(game:HttpGet(url))
             if not fn then error("could not compile hub") end
+            RR.notify(reason or "reloading", "ok")
+            if RR_Destroy then pcall(RR_Destroy) end
             fn()
         end)
-        if not ok then warn("[RobRush] reload failed: " .. tostring(err)) end
+        if not ok then
+            warn("[RobRush] reload failed: " .. tostring(err))
+            RR.notify("reload failed - hub left running", "error")
+        end
     end)
 end
 
@@ -3503,7 +3520,13 @@ local slotDrop = UI.Dropdown(setPage, "saved slots", RR.config.slots(), function
 end, slotName ~= "" and slotName or nil)
 
 local function currentSlot()
-    if slotInput and slotInput.value and slotInput.value ~= "" then
+    -- gen2's Input only commits on focus-lost, and clicking Save is not a
+    -- guaranteed blur (touch, keyboard-driven clicks). read the live TextBox so
+    -- a typed name is never silently lost; committed value is the fallback.
+    local live = slotInput and slotInput.input and slotInput.input.Text
+    if type(live) == "string" and live ~= "" then
+        slotName = live
+    elseif slotInput and slotInput.value and slotInput.value ~= "" then
         slotName = tostring(slotInput.value)
     end
     return RR.config.cleanSlot and RR.config.cleanSlot(slotName) or nil
@@ -3565,6 +3588,32 @@ end)
 
 UI.Label(setPage, (RR.config.hasFS and ("saves to " .. RR.config.path .. " next to the executor")
     or "executor has NO file api - config cannot be saved"))
+
+-- one click tells you exactly which call the executor is missing, so "config
+-- broken" stops being a guess.
+UI.Button(setPage, "Diagnose config", function()
+    local fs, list, del = RR.config.supported()
+    local io = RR.config.io or {}
+    local parts = {
+        "writefile=" .. tostring(io.write ~= nil),
+        "readfile=" .. tostring(io.read ~= nil),
+        "isfile=" .. tostring(io.isfile ~= nil),
+        "listfiles=" .. tostring(io.listfiles ~= nil),
+        "delfile=" .. tostring(io.delfile ~= nil),
+        "makefolder=" .. tostring(typeof(makefolder) == "function"),
+    }
+    local probe = "RobRush.probe.json"
+    local okW = io.write and pcall(io.write, probe, "1") or false
+    local okR = okW and io.read and pcall(io.read, probe) or false
+    if io.delfile then pcall(io.delfile, probe) end
+    local verdict = (fs and list and del) and "file api ok"
+        or "degraded: no list/delete"
+    local msg = verdict .. " | " .. table.concat(parts, " ")
+        .. " | roundtrip=" .. tostring(okW and okR)
+        .. " | lastError=" .. tostring(RR.config.lastError or "none")
+    warn("[RobRush config] " .. msg)
+    RR.notify(msg, io.write and "ok" or "error")
+end)
 UI.Label(setPage, RR.config.status and RR.config.status() or "")
 
 UI.Section(setPage, "auto re-execute (survives teleport)")

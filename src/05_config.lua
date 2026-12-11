@@ -26,6 +26,10 @@ local ifile = typeof(isfile) == "function" and isfile or ENV.isfile
 local dfile = typeof(delfile) == "function" and delfile or ENV.delfile
 local lfiles = typeof(listfiles) == "function" and listfiles or ENV.listfiles
 
+-- resolved handles, so callers (diagnose UI) use the same source the config
+-- module picked instead of the bare globals, which some executors leave empty.
+RR.config.io = { write = wfile, read = rfile, isfile = ifile, delfile = dfile, listfiles = lfiles }
+
 RR.config.hasFS = hasFS
 
 local function cleanSlot(slot)
@@ -135,6 +139,15 @@ function RR.config.save(slot, silent)
     end
     local file = pathFor(slot)
     local wrote, err = pcall(wfile, file, json)
+    -- some executors accept writefile and silently drop the bytes. read it back
+    -- so a "saved" toast never lies.
+    if wrote and typeof(rfile) == "function" then
+        local okBack, back = pcall(rfile, file)
+        if not okBack or back ~= json then
+            wrote = false
+            err = "write did not persist (" .. tostring(okBack and "content mismatch" or back) .. ")"
+        end
+    end
     if not wrote then RR.config.lastError = tostring(err) end
     if wrote then RR.config.slot = cleanSlot(slot) end
     if not silent then
@@ -152,8 +165,8 @@ function RR.config.load(slot, silent)
     end
     local file = pathFor(slot)
     if canList then
-        local present = pcall(ifile, file)
-        if not present then
+        local ok, present = pcall(ifile, file)
+        if not ok or present ~= true then
             if not silent then RR.notify("no config at " .. file, "warn") end
             return false
         end

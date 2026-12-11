@@ -328,7 +328,13 @@ local slotDrop = UI.Dropdown(setPage, "saved slots", RR.config.slots(), function
 end, slotName ~= "" and slotName or nil)
 
 local function currentSlot()
-    if slotInput and slotInput.value and slotInput.value ~= "" then
+    -- gen2's Input only commits on focus-lost, and clicking Save is not a
+    -- guaranteed blur (touch, keyboard-driven clicks). read the live TextBox so
+    -- a typed name is never silently lost; committed value is the fallback.
+    local live = slotInput and slotInput.input and slotInput.input.Text
+    if type(live) == "string" and live ~= "" then
+        slotName = live
+    elseif slotInput and slotInput.value and slotInput.value ~= "" then
         slotName = tostring(slotInput.value)
     end
     return RR.config.cleanSlot and RR.config.cleanSlot(slotName) or nil
@@ -390,6 +396,32 @@ end)
 
 UI.Label(setPage, (RR.config.hasFS and ("saves to " .. RR.config.path .. " next to the executor")
     or "executor has NO file api - config cannot be saved"))
+
+-- one click tells you exactly which call the executor is missing, so "config
+-- broken" stops being a guess.
+UI.Button(setPage, "Diagnose config", function()
+    local fs, list, del = RR.config.supported()
+    local io = RR.config.io or {}
+    local parts = {
+        "writefile=" .. tostring(io.write ~= nil),
+        "readfile=" .. tostring(io.read ~= nil),
+        "isfile=" .. tostring(io.isfile ~= nil),
+        "listfiles=" .. tostring(io.listfiles ~= nil),
+        "delfile=" .. tostring(io.delfile ~= nil),
+        "makefolder=" .. tostring(typeof(makefolder) == "function"),
+    }
+    local probe = "RobRush.probe.json"
+    local okW = io.write and pcall(io.write, probe, "1") or false
+    local okR = okW and io.read and pcall(io.read, probe) or false
+    if io.delfile then pcall(io.delfile, probe) end
+    local verdict = (fs and list and del) and "file api ok"
+        or "degraded: no list/delete"
+    local msg = verdict .. " | " .. table.concat(parts, " ")
+        .. " | roundtrip=" .. tostring(okW and okR)
+        .. " | lastError=" .. tostring(RR.config.lastError or "none")
+    warn("[RobRush config] " .. msg)
+    RR.notify(msg, io.write and "ok" or "error")
+end)
 UI.Label(setPage, RR.config.status and RR.config.status() or "")
 
 UI.Section(setPage, "auto re-execute (survives teleport)")
