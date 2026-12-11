@@ -643,7 +643,8 @@ do
         env.RAYFIELD_SECURE = true
     end
     local ok, lib = pcall(function()
-        return loadstring(game:HttpGet("https://sirius.menu/gen2"))()
+        local compile = loadstring or load
+        return compile(game:HttpGet("https://sirius.menu/gen2"))()
     end)
     if ok and type(lib) == "table" and lib.CreateWindow then
         RF = lib
@@ -1177,15 +1178,23 @@ end
 -- order matters: fetch+compile BEFORE destroying, so a dead url leaves the
 -- running hub intact instead of killing the cheat on a failed reload.
 function RR.reload(reason)
+    if RR.reloading then return end
+    RR.reloading = true
     task.defer(function()
         local url = RR.cfg.misc.hubUrl
+        local compile = loadstring or load
         local ok, err = pcall(function()
-            local fn = loadstring(game:HttpGet(url))
+            local chunk = game:HttpGet(url)
+            if type(chunk) ~= "string" or #chunk < 200 then
+                error("hub fetch returned nothing")
+            end
+            local fn = compile(chunk)
             if not fn then error("could not compile hub") end
             RR.notify(reason or "reloading", "ok")
             if RR_Destroy then pcall(RR_Destroy) end
             fn()
         end)
+        RR.reloading = false
         if not ok then
             warn("[RobRush] reload failed: " .. tostring(err))
             RR.notify("reload failed - hub left running", "error")

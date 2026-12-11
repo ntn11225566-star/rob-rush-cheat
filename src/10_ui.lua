@@ -127,7 +127,8 @@ do
         env.RAYFIELD_SECURE = true
     end
     local ok, lib = pcall(function()
-        return loadstring(game:HttpGet("https://sirius.menu/gen2"))()
+        local compile = loadstring or load
+        return compile(game:HttpGet("https://sirius.menu/gen2"))()
     end)
     if ok and type(lib) == "table" and lib.CreateWindow then
         RF = lib
