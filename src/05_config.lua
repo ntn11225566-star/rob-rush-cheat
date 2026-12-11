@@ -17,27 +17,21 @@ local function pathFor(slot)
     return RR.config.path
 end
 
--- Enum items do not survive JSON. they go out as "Enum:KeyCode:F2" and come
--- back through a whitelist lookup, so a hand-edited file cannot conjure junk.
--- shape check as well as typeof: the test harness fakes enums as plain tables.
+-- Never touch .EnumType: on a real EnumItem it is the Enum object itself, which
+-- has no .Name and cannot be concatenated. tostring(item) is the one stable
+-- read and yields exactly "Enum.KeyCode.F2".
 local function isEnumItem(v)
     if typeof(v) == "EnumItem" then return true end
+    -- harness fakes enums as plain tables; match the same tostring shape
     if type(v) ~= "table" or type(v.Name) ~= "string" then return false end
-    local t = v.EnumType
-    return type(t) == "string" or (type(t) == "table" and type(t.Name) == "string")
-end
-
--- EnumItem.EnumType is an Enum OBJECT in roblox, not a string. concatenating it
--- throws "attempt to concatenate Enum with string" - always read .Name instead.
-local function enumTypeName(v)
-    local t = v.EnumType
-    if type(t) == "string" then return t end
-    return t and t.Name or "KeyCode"
+    return tostring(v):match("^Enum%.[%w_]+%.") ~= nil
 end
 
 local function pack(value)
     if isEnumItem(value) then
-        return "Enum:" .. enumTypeName(value) .. ":" .. value.Name
+        local kind, key = tostring(value):match("^Enum%.([%w_]+)%.([%w_]+)$")
+        if kind then return "Enum:" .. kind .. ":" .. key end
+        return value.Name
     end
     return value
 end
@@ -85,9 +79,15 @@ local function flatten()
     return out
 end
 
--- pristine snapshot, taken before anything can touch RR.cfg
+-- pristine snapshot, taken before anything can touch RR.cfg. never let a bad
+-- value in RR.cfg take the whole hub down at load time: a missing default
+-- snapshot only costs the "reset" button, not the cheat.
 RR.config.flatten = flatten
-local defaults = HS:JSONEncode(flatten())
+local okDefaults, defaultsOrErr = pcall(function() return HS:JSONEncode(flatten()) end)
+local defaults = okDefaults and defaultsOrErr or "{}"
+if not okDefaults then
+    RR.config.lastError = tostring(defaultsOrErr)
+end
 
 -- current cfg as a json string, or nil. persist uses this so the loader and the
 -- config file can never disagree about enum encoding.

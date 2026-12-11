@@ -141,14 +141,18 @@ do
                 __index = function(_, name)
                     local key = cat .. "." .. name
                     if not enumCache[key] then
-                        enumCache[key] = {
+                        -- mirror real roblox exactly: typeof == "EnumItem",
+                        -- tostring == "Enum.KeyCode.F2", and .EnumType is the
+                        -- Enum object (no .Name field).
+                        enumCache[key] = setmetatable({
                             Name = name,
                             Value = 0,
-                            -- real roblox: EnumItem.EnumType is an Enum object,
-                            -- never a string. mirror that or the harness cannot
-                            -- catch a bad concatenation.
-                            EnumType = { Name = cat },
-                        }
+                            EnumType = setmetatable({}, {
+                                __tostring = function() return "Enum." .. cat end,
+                            }),
+                        }, {
+                            __tostring = function() return "Enum." .. cat .. "." .. name end,
+                        })
                     end
                     return enumCache[key]
                 end,

@@ -142,6 +142,12 @@ RR.cfg.misc.menuKey = Enum.KeyCode.F4
 local savedOk = RR.config.save(true)
 
 print('config save -> ' .. tostring(savedOk) .. ' hasFile=' .. tostring(RR.config.hasFile()))
+-- enum must be written as a plain string; anything else means pack() walked
+-- into an Enum object and the next inject will throw on decode.
+local rawCfg = readfile(RR.config.path)
+print('enum in file -> ' .. tostring(rawCfg:match('"key"%s*:%s*"([^"]*)"')))
+if not rawCfg:find('"Enum:KeyCode:G"', 1, true) then error('enum not packed as a string') end
+if rawCfg:find('Enum.KeyCode', 1, true) then error('tostring leaked into the config file') end
 RR.cfg.aim.key = Enum.KeyCode.C
 RR.cfg.aim.fov = 1
 RR.cfg.esp.rate = 5
